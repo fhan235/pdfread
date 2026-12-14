@@ -117,3 +117,122 @@ def test_cancellation_propagates(translator):
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(translator.translate(["hello"]), 0.03)
     asyncio.run(run())
+
+
+# ---------- 流式问答: 重试 / 错误提示 / 用量 ----------
+
+def _sse_body(*chunks):
+    import json
+    lines = [f"data: {json.dumps(c)}\n\n" for c in chunks] + ["data: [DONE]\n\n"]
+    return "".join(lines).encode()
+
+
+def _run_turn(translator, handler):
+    """用 MockTransport 跑一轮 _stream_turn, 返回 (事件列表, 请求体列表)。"""
+    import json
+    bodies = []
+
+    def wrapped(request):
+        bodies.append(json.loads(request.content))
+        return handler(request, len(bodies))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wrapped)) as c:
+            return [ev async for ev in translator._stream_turn(c, [], [])]
+    return asyncio.run(go()), bodies
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    async def fast(_):
+        return None
+    monkeypatch.setattr("pdfread.translate.asyncio.sleep", fast)
+
+
+def test_stream_retries_429_then_succeeds(translator, no_sleep):
+    ok = _sse_body({"choices": [{"delta": {"content": "你好"}}]},
+                   {"choices": [], "usage": {"prompt_tokens": 1200,
+                                             "completion_tokens": 30}})
+
+    def handler(request, n):
+        if n == 1:
+            return httpx.Response(429, text="rate limited")
+        return httpx.Response(200, content=ok)
+
+    events, bodies = _run_turn(translator, handler)
+    assert len(bodies) == 2
+    assert events[0] == ("delta", "你好")
+    # 收尾块(choices 为空)里的 usage 必须被读到
+    assert translator.usage == {"prompt_tokens": 1200, "completion_tokens": 30}
+    assert bodies[0]["stream_options"] == {"include_usage": True}
+
+
+def test_stream_does_not_retry_after_data_started(translator, no_sleep):
+    """已经产出内容后连接断开: 不能重试, 否则回答里会拼进重复内容。"""
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield 'data: {"choices":[{"delta":{"content":"半截"}}]}\n\n'.encode()
+            raise httpx.ReadError("boom")
+
+    calls = []
+
+    def handler(request, n):
+        calls.append(n)
+        return httpx.Response(200, stream=Broken())
+
+    async def go():
+        got = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda r: handler(r, len(calls) + 1))) as c:
+            with pytest.raises(RuntimeError, match="连接中断"):
+                async for ev in translator._stream_turn(c, [], []):
+                    got.append(ev)
+        return got
+    got = asyncio.run(go())
+    assert got == [("delta", "半截")] and len(calls) == 1
+
+
+def test_stream_drops_stream_options_when_rejected(translator, no_sleep):
+    ok = _sse_body({"choices": [{"delta": {"content": "x"}}]})
+
+    def handler(request, n):
+        if n == 1:
+            return httpx.Response(
+                400, text='{"error":{"message":"Unknown field stream_options"}}')
+        return httpx.Response(200, content=ok)
+
+    events, bodies = _run_turn(translator, handler)
+    assert "stream_options" in bodies[0] and "stream_options" not in bodies[1]
+    assert events[0] == ("delta", "x")
+    assert translator.usage is None
+
+
+@pytest.mark.parametrize("status,body,expect", [
+    (400, "This model's maximum context length is 32768 tokens", "上下文"),
+    (401, "bad key", "API Key"),
+    (404, "no such model", "模型名"),
+])
+def test_stream_http_error_gives_actionable_hint(translator, status, body, expect):
+    events = []
+    with pytest.raises(RuntimeError) as ei:
+        events, _ = _run_turn(translator, lambda r, n: httpx.Response(status, text=body))
+    msg = str(ei.value)
+    assert f"HTTP {status}" in msg and expect in msg
+    assert body not in msg   # 服务商正文只进日志, 不回显到界面
+
+
+def test_stream_error_body_is_redacted_in_log(translator, caplog):
+    translator._key = "sk-secret-123"
+    with caplog.at_level("WARNING", logger="pdfread.translate"):
+        with pytest.raises(RuntimeError):
+            _run_turn(translator, lambda r, n: httpx.Response(
+                400, text="bad request for key sk-secret-123"))
+    assert "sk-secret-123" not in caplog.text and "***" in caplog.text
+
+
+def test_estimate_and_window():
+    from pdfread.translate import context_window, estimate_tokens
+    assert estimate_tokens("a" * 1000) < estimate_tokens("中" * 1000)
+    assert context_window("Qwen/Qwen2.5-7B-Instruct") == 32768
+    assert context_window("deepseek-chat") == 128000
+    assert context_window("some-unknown-model") == 0

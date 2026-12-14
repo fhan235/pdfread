@@ -602,6 +602,21 @@
             color: var(--accent); background: #4f8cff14;
             border-bottom: 1px solid var(--line); }
   #qaHint.on { display: block; }
+  /* 上下文用量: 面板底部一行小字, 占比超过 70% / 90% 依次变黄 / 变红 */
+  #qaCtx { flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+           padding: 3px 12px 5px; font-size: 11px; color: var(--dim);
+           border-top: 1px solid var(--line); }
+  #qaCtx[hidden] { display: none; }
+  #qaCtx .bar { flex: 0 0 64px; height: 4px; border-radius: 2px;
+                background: #ffffff1a; overflow: hidden; }
+  body.light #qaCtx .bar { background: #0000001a; }
+  #qaCtx .bar i { display: block; height: 100%; width: 0;
+                  background: var(--accent); }
+  #qaCtx.nowin .bar { display: none; }
+  #qaCtx.warn .bar i { background: var(--warn); }
+  #qaCtx.warn .txt { color: var(--warn); }
+  #qaCtx.bad .bar i { background: #ff7a7a; }
+  #qaCtx.bad .txt { color: #ff7a7a; }
   .qatools { padding: 7px 10px; border-bottom: 1px solid var(--line);
              display: flex; gap: 8px; }
   #qaModel, #qaModelSel { flex: 1; min-width: 0; font-size: 12px;

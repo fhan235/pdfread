@@ -12,15 +12,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import threading
+from contextlib import aclosing
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 import httpx
 
 from . import agent
+
+log = logging.getLogger("pdfread.translate")
 
 # ---------- Agent 限额 ----------
 
@@ -64,6 +68,40 @@ PROVIDERS = {
         "models": [],   # 本地模型名由用户自行填写
     },
 }
+
+# 已知模型的上下文窗口(token)。按小写模型名子串匹配, 先匹配到的生效;
+# 查不到返回 0, 界面只显示用量不显示占比。宁可保守, 不确定的不列。
+CONTEXT_WINDOWS = [
+    ("gpt-4.1", 1_000_000),
+    ("gpt-4o", 128_000),
+    ("deepseek-chat", 128_000),
+    ("deepseek-reasoner", 128_000),
+    ("qwen-plus", 131_072),
+    ("qwen-turbo", 131_072),
+    ("qwen-max", 32_768),
+    ("qwen2.5-7b-instruct", 32_768),
+    ("qwen2.5-72b-instruct", 32_768),
+]
+
+
+def context_window(model: str) -> int:
+    """模型的上下文窗口(token), 未知返回 0。"""
+    m = (model or "").lower()
+    for key, size in CONTEXT_WINDOWS:
+        if key in m:
+            return size
+    return 0
+
+
+_CJK = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
+
+
+def estimate_tokens(text: str) -> int:
+    """粗略估算 token 数: 汉字约 0.9 token/字, 其余约 0.3 token/字符。
+    只用于发送前的占用提示, 实际用量以接口返回的 usage 为准。"""
+    cjk = len(_CJK.findall(text))
+    return int(cjk * 0.9 + (len(text) - cjk) * 0.3) + 1
+
 
 SYSTEM_PROMPT = (
     "你是专业的学术文献翻译。将用户给出的英文段落翻译成简体中文。\n"
@@ -245,6 +283,10 @@ class Cache:
 # ---------- 翻译器 ----------
 
 class Translator:
+    # 最近一次流式请求的 token 用量 {"prompt_tokens", "completion_tokens"};
+    # 服务商没返回 usage 时为 None。每次请求新建 Translator, 实例间不共享。
+    usage: dict | None = None
+
     def __init__(self, cfg: TransConfig, cache: Cache):
         self.cfg = replace(cfg)
         self.cache = cache
@@ -324,20 +366,12 @@ class Translator:
         messages.extend(history)
         messages.append({"role": "user", "content": question})
         body = {"model": self.model, "messages": messages,
-                "temperature": 0.2, "stream": True}
-        headers = {"Content-Type": "application/json"}
-        if self._key and self._key != "local":
-            headers["Authorization"] = f"Bearer {self._key}"
+                "temperature": 0.2, "stream": True,
+                "stream_options": {"include_usage": True}}
+        self.usage = None
         async with httpx.AsyncClient() as client:
-            async with client.stream(
-                    "POST", f"{self.base_url}/chat/completions",
-                    json=body, headers=headers,
-                    timeout=self.cfg.timeout) as r:
-                if r.status_code != 200:
-                    # 不读响应正文, 避免把可能的密钥回显带到界面
-                    raise RuntimeError(
-                        f"翻译服务返回 HTTP {r.status_code}，请检查密钥、模型和地址")
-                async for line in r.aiter_lines():
+            async with aclosing(self._stream_lines(client, body)) as lines:
+                async for line in lines:
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
@@ -347,12 +381,99 @@ class Translator:
                         chunk = json.loads(data)
                     except ValueError:
                         continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    # usage 在 choices 为空的收尾块里, 必须先于下面的 continue 读取
+                    self._note_usage(chunk)
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
                     delta = (choices[0].get("delta") or {}).get("content")
                     if delta:
                         yield delta
+
+    def _note_usage(self, chunk: dict) -> None:
+        u = chunk.get("usage")
+        if isinstance(u, dict) and isinstance(u.get("prompt_tokens"), int):
+            self.usage = {
+                "prompt_tokens": u["prompt_tokens"],
+                "completion_tokens": int(u.get("completion_tokens") or 0),
+            }
+
+    def _http_error(self, status: int, raw: bytes) -> RuntimeError:
+        """非 200 响应 -> 给界面看的可读提示。
+
+        服务商返回的正文只写进日志(截断并抹掉密钥), 不回显到界面,
+        避免把可能的密钥/内部信息带出去; 界面只给分类后的原因提示。
+        """
+        detail = raw[:600].decode("utf-8", "replace")
+        if self._key and self._key != "local":
+            detail = detail.replace(self._key, "***")
+        log.warning("模型服务返回 HTTP %s (model=%s): %s",
+                    status, self.model, detail)
+        low = detail.lower()
+        if status in (401, 403):
+            hint = "密钥无效或无权限，请检查 API Key"
+        elif status == 404:
+            hint = "模型名或 API 地址不正确"
+        elif status == 429:
+            hint = "请求被限流（频率或 token 配额），请稍后重试"
+        elif status >= 500:
+            hint = "模型服务暂时不可用，请稍后重试"
+        elif any(w in low for w in ("context", "token", "length", "maximum",
+                                    "too long", "range of input")):
+            hint = ("上下文可能超出模型窗口，请新开对话、"
+                    "缩短历史或换用窗口更大的模型")
+        else:
+            hint = "请求被拒绝，请检查模型是否支持该调用方式（详情见运行日志）"
+        return RuntimeError(f"模型服务返回 HTTP {status}：{hint}")
+
+    async def _stream_lines(self, client: httpx.AsyncClient, body: dict):
+        """POST 流式请求, 逐行产出 SSE 文本行。
+
+        - 429/5xx 与连接类错误: 仅在**尚未产出任何数据**时重试(最多 3 次),
+          一旦开始产出就不再重试, 否则会把重复内容拼进回答。
+        - 服务商不认 stream_options 时去掉它再试一次。
+        """
+        headers = {"Content-Type": "application/json"}
+        if self._key and self._key != "local":
+            headers["Authorization"] = f"Bearer {self._key}"
+        url = f"{self.base_url}/chat/completions"
+        last: Exception | None = None
+        for attempt in range(3):
+            started = False
+            wait = 0.0
+            try:
+                async with client.stream("POST", url, json=body,
+                                         headers=headers,
+                                         timeout=self.cfg.timeout) as r:
+                    if r.status_code == 200:
+                        async for line in r.aiter_lines():
+                            started = True
+                            yield line
+                        return
+                    status, raw = r.status_code, await r.aread()
+                err = self._http_error(status, raw)
+                if (status == 400 and "stream_options" in body
+                        and b"stream_options" in raw):
+                    body = {k: v for k, v in body.items()
+                            if k != "stream_options"}
+                    continue
+                if (status == 429 or status >= 500) and attempt < 2:
+                    last, wait = err, 1.5 * (attempt + 1)
+                else:
+                    raise err
+            except httpx.TransportError as e:
+                if started:
+                    raise RuntimeError(
+                        f"与模型服务的连接中断（{type(e).__name__}），请重试"
+                    ) from None
+                last = e
+                wait = 1.5 * (attempt + 1) if attempt < 2 else 0.0
+            if wait:
+                await asyncio.sleep(wait)
+        raise RuntimeError(
+            f"问答请求失败（{type(last).__name__}），请检查网络或服务状态")
 
     async def _stream_turn(self, client: httpx.AsyncClient,
                            messages: list[dict], tools: list[dict]):
@@ -364,20 +485,12 @@ class Translator:
         """
         body = {"model": self.model, "messages": messages,
                 "temperature": 0.2, "stream": True,
+                "stream_options": {"include_usage": True},
                 "tools": tools, "tool_choice": "auto"}
-        headers = {"Content-Type": "application/json"}
-        if self._key and self._key != "local":
-            headers["Authorization"] = f"Bearer {self._key}"
 
         acc: dict[int, dict] = {}
-        async with client.stream("POST", f"{self.base_url}/chat/completions",
-                                 json=body, headers=headers,
-                                 timeout=self.cfg.timeout) as r:
-            if r.status_code != 200:
-                raise RuntimeError(
-                    f"模型服务返回 HTTP {r.status_code}，"
-                    "请检查密钥、模型是否支持工具调用")
-            async for line in r.aiter_lines():
+        async with aclosing(self._stream_lines(client, body)) as lines:
+            async for line in lines:
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
@@ -387,6 +500,9 @@ class Translator:
                     chunk = json.loads(data)
                 except ValueError:
                     continue
+                if not isinstance(chunk, dict):
+                    continue
+                self._note_usage(chunk)
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
@@ -423,6 +539,7 @@ class Translator:
         messages.extend(history)
         messages.append({"role": "user", "content": question})
 
+        self.usage = None           # 之后每轮覆盖, 结束时是最后一轮的用量
         seen: dict[str, int] = {}   # 重复调用计数
         spent = 0                   # 工具结果累计字符(成本熔断)
         async with httpx.AsyncClient() as client:

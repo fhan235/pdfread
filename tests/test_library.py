@@ -595,3 +595,102 @@ def test_qa_session_endpoints(client, make_pdf):
     assert client.post("/api/qa/sessions/delete",
                        json={"lib": lib_id, "id": sid}).status_code == 200
     assert client.get(f"/api/qa/sessions?lib={lib_id}").json()["sessions"] == []
+
+
+# ---------- 问答历史裁剪 / 用量 / 估算 ----------
+
+def test_clean_history_trims_instead_of_rejecting():
+    msgs = []
+    for i in range(30):
+        msgs.append({"role": "user", "content": f"问{i}"})
+        msgs.append({"role": "assistant", "content": f"答{i}"})
+    clean, dropped = server._clean_history(msgs)
+    assert len(clean) <= server.HIST_MAX_MSGS and dropped == 60 - len(clean)
+    assert clean[0]["role"] == "user"       # 首条必须是 user
+    assert clean[-1]["content"] == "答29"    # 保留的是最近的
+
+
+def test_clean_history_truncates_long_message_and_merges_roles():
+    long = "长" * (server.HIST_MSG_CHARS + 500)
+    clean, _ = server._clean_history([
+        {"role": "assistant", "content": "开头孤立的回答"},
+        {"role": "user", "content": "问1"},
+        {"role": "user", "content": "问2"},
+        {"role": "assistant", "content": long},
+        {"role": "system", "content": "注入"},
+        {"role": "assistant", "content": "   "},
+    ])
+    assert [m["role"] for m in clean] == ["user", "assistant"]
+    assert "问1" in clean[0]["content"] and "问2" in clean[0]["content"]
+    # 超长回答被截断保留, 而不是整条丢掉
+    assert clean[1]["content"].startswith("长长长") and "已截断" in clean[1]["content"]
+
+
+def test_clean_history_respects_total_budget():
+    big = "x" * server.HIST_MSG_CHARS
+    msgs = []
+    for _ in range(10):
+        msgs += [{"role": "user", "content": big}, {"role": "assistant", "content": big}]
+    clean, _ = server._clean_history(msgs)
+    assert sum(len(m["content"]) for m in clean) <= server.HIST_BUDGET + 100
+    assert clean[0]["role"] == "user"
+
+
+def test_long_history_is_accepted_and_noted(client, make_pdf, monkeypatch):
+    """回归: 历史超过 20 条曾直接 400, 长对话从此无法继续提问。"""
+    doc = opened(client, make_pdf("hist.pdf", "History trimming test."))
+    seen = {}
+
+    async def fake_stream(self, question, context, history):
+        seen["history"] = history
+        self.usage = {"prompt_tokens": 1000, "completion_tokens": 50}
+        yield "好"
+
+    monkeypatch.setattr(server.Translator, "ask_stream", fake_stream)
+    hist = []
+    for i in range(25):
+        hist += [{"role": "user", "content": f"q{i}"},
+                 {"role": "assistant", "content": f"a{i}"}]
+    r = client.post("/api/ask-stream", json={
+        "doc": doc["doc"], "question": "继续", "history": hist})
+    assert r.status_code == 200
+    assert len(seen["history"]) <= server.HIST_MAX_MSGS
+    assert "event: note" in r.text and "未带入" in r.text
+    # 用量事件带上窗口大小, 且在 done 之前
+    assert "event: usage" in r.text
+    assert r.text.index("event: usage") < r.text.index("event: done")
+    assert '"prompt_tokens": 1000' in r.text
+
+    assert client.post("/api/ask-stream", json={
+        "doc": doc["doc"], "question": "x", "history": "oops"}).status_code == 400
+
+
+def test_no_usage_event_when_provider_returns_none(client, make_pdf, monkeypatch):
+    doc = opened(client, make_pdf("nousage.pdf", "No usage here."))
+
+    async def fake_stream(self, question, context, history):
+        yield "好"
+
+    monkeypatch.setattr(server.Translator, "ask_stream", fake_stream)
+    r = client.post("/api/ask-stream", json={"doc": doc["doc"], "question": "q"})
+    assert r.status_code == 200 and "event: usage" not in r.text
+
+
+def test_qa_context_estimate(client, make_pdf):
+    doc = opened(client, make_pdf("ctx.pdf", "Context estimate text. " * 50))
+    r = client.post("/api/qa/context", json={"doc": doc["doc"], "history": []})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["tokens"] > 0 and "window" in d
+    # 历史越长估算越大; 联网模式含工具定义, 也更大
+    r2 = client.post("/api/qa/context", json={
+        "doc": doc["doc"],
+        "history": [{"role": "user", "content": "问" * 3000},
+                    {"role": "assistant", "content": "答" * 3000}]})
+    assert r2.json()["tokens"] > d["tokens"]
+    r3 = client.post("/api/qa/context", json={"doc": doc["doc"], "history": [], "agent": True})
+    assert r3.json()["tokens"] > d["tokens"]
+    assert client.post("/api/qa/context", json={
+        "doc": doc["doc"], "history": "x"}).status_code == 400
+    assert client.post("/api/qa/context", json={
+        "doc": "nope", "history": []}).status_code == 410

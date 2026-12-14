@@ -412,6 +412,62 @@ function renderQA() {
   box.innerHTML = "";
   for (const m of qaHist) addQaBubble(m.role, m.content);
   qaEmptyHint();
+  qaCtxEstimate();
+}
+
+/* ---- 上下文用量 ----
+   每次提问都会重发「系统提示 + 全文 + 历史」, 对话越长越接近模型窗口。
+   两个来源: 回答结束时服务端推来的 usage 事件(接口返回的真实 token 数,
+   标「上次」); 没有真实数据时(刚打开/切换会话/服务商不返回 usage)
+   向 /api/qa/context 要一个估算值(标 ≈)。窗口大小服务端查表, 查不到
+   则只显示用量不画占比。 */
+function fmtTok(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1000) return Math.round(n / 100) / 10 + "k";
+  return String(n);
+}
+
+function qaCtxShow(used, win, estimated) {
+  const box = $("#qaCtx");
+  if (!box) return;
+  const ratio = win ? used / win : 0;
+  box.hidden = false;
+  box.classList.toggle("nowin", !win);
+  box.classList.toggle("warn", ratio >= 0.7 && ratio < 0.9);
+  box.classList.toggle("bad", ratio >= 0.9);
+  const bar = box.querySelector(".bar i");
+  if (bar) bar.style.width = Math.min(100, ratio * 100).toFixed(1) + "%";
+  const txt = box.querySelector(".txt");
+  if (txt) {
+    txt.textContent = "上下文 " + (estimated ? "≈" : "") + fmtTok(used)
+      + (win ? ` / ${fmtTok(win)}（${Math.round(ratio * 100)}%）` : " tokens");
+  }
+  box.title = (estimated
+    ? "估算值（按字符数粗算），发送后以模型返回的真实用量为准"
+    : "上次请求的真实用量（输入 + 输出）")
+    + "。每次提问都会重发全文与历史，占比接近 100% 时请新开对话。";
+}
+
+let qaCtxSeq = 0;   // 丢弃过期的估算响应(切换会话很快时)
+async function qaCtxEstimate() {
+  const box = $("#qaCtx");
+  if (!box) return;
+  if (!INFO || !INFO.loaded || !document.body.classList.contains("qa")) {
+    box.hidden = true;
+    return;
+  }
+  const seq = ++qaCtxSeq;
+  try {
+    const r = await libPost("/api/qa/context", {
+      doc: INFO.doc, history: qaHist,
+      agent: !!($("#qaAgent") && $("#qaAgent").checked),
+    });
+    if (!r.ok) throw new Error("estimate failed");
+    const d = await r.json();
+    if (seq === qaCtxSeq) qaCtxShow(d.tokens, d.window, true);
+  } catch (e) {
+    if (seq === qaCtxSeq) box.hidden = true;   // 估不出来就不显示, 不打扰
+  }
 }
 
 /* 切换/新建/删除会话: 只换视图, 不影响正在跑的请求(它写进自己捕获的历史数组) */
@@ -538,6 +594,7 @@ async function qaSend() {
   // 本次问答内的放行状态: 开了自动模式则一开始就为真, 否则由弹窗里
   // 的「本次全部允许」置真; 每次提问重新开始, 不跨提问保留。
   let autoAllow = agentOn && $("#qaAuto") && $("#qaAuto").checked;
+  let usage = null;   // 服务端在回答结束时推来的真实 token 用量
   try {
     // 流式(SSE over fetch): delta 事件逐块追加, 边收边渲染
     const r = await libPost(agentOn ? "/api/agent-stream" : "/api/ask-stream", {
@@ -579,6 +636,8 @@ async function qaSend() {
         } else if (ev === "note") {
           parts.push({ type: "note", v: data.text });
           paint();
+        } else if (ev === "usage") {
+          usage = data;
         } else if (ev === "tool") {
           parts.push({ type: "tool", id: data.id, summary: data.summary,
                        state: "run" });
@@ -620,6 +679,7 @@ async function qaSend() {
     // 一问一答完整了才落库: 不必每个字都写
     qaPersist(mySess.find((x) => x.hist === myHist));
   } catch (err) {
+    usage = null;
     myHist.pop();   // 失败的问题不留在发起方的历史里
     if (live()) {
       thinking.textContent = "出错了：" + err;
@@ -631,7 +691,13 @@ async function qaSend() {
   qaBusySid = 0;
   $("#qaSend").disabled = false;
   renderQaSessions();   // 首问之后会话标题随之更新
-  if (live()) list.scrollTop = list.scrollHeight;
+  if (live()) {
+    list.scrollTop = list.scrollHeight;
+    // 有真实用量就用真实的; 否则(失败/服务商不返回 usage)退回估算,
+    // 上下文超限导致失败时, 这个数字正好能说明原因
+    if (usage) qaCtxShow(usage.prompt_tokens + usage.completion_tokens, usage.window, false);
+    else qaCtxEstimate();
+  }
 }
 
 $("#btnQA").onclick = toggleQA;
@@ -655,6 +721,7 @@ $("#qaSend").onclick = qaSend;
   cb.addEventListener("change", () => {
     try { localStorage.setItem("qaAgent", cb.checked ? "1" : "0"); } catch (e) { }
     sync();
+    qaCtxEstimate();   // 联网模式的正文预算与工具定义不同
     qaStatus(cb.checked
       ? "已开启联网查阅：可让 AI 去看 GitHub 仓库，耗时与花费会增加"
       : "已关闭联网查阅");
@@ -755,6 +822,7 @@ async function qaSummary() {
   $("#qaSend").disabled = false;
   $("#btnSum").disabled = false;
   renderQaSessions();
+  if (live()) qaCtxEstimate();   // 摘要进了历史, 占用变了
 }
 $("#btnSum").onclick = qaSummary;
 $("#qaIn").addEventListener("keydown", (e) => {

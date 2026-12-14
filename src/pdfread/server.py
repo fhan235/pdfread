@@ -36,11 +36,13 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
+from . import agent
 from .library import Library
 from .pdfworker import (inspect_pdf, page_links, page_words, render_page,
                         render_page_svg, render_thumb)
 from .paths import cache_dir, config_dir, static_dir, uploads_dir
-from .translate import PROVIDERS, Cache, TransConfig, Translator
+from .translate import (AGENT_PROMPT, PROVIDERS, QA_PROMPT, Cache, TransConfig,
+                        Translator, context_window, estimate_tokens)
 
 MAX_UPLOAD = 200 * 1024 * 1024  # 200 MB
 
@@ -1223,22 +1225,65 @@ def _fulltext(current: dict, budget: int = QA_BUDGET) -> str:
             + full[-(budget - head):])
 
 
+HIST_MAX_MSGS = 20        # 带入模型的历史条数上限(只取最近的)
+HIST_MSG_CHARS = 8000     # 单条历史字符上限, 超出截断而非丢弃
+HIST_BUDGET = 40000       # 历史总字符预算, 超出从最旧的开始丢
+
+
+def _clean_history(history: list) -> tuple[list[dict], int]:
+    """规整对话历史, 返回 (可发送的历史, 被省略的条数)。
+
+    历史在前端/数据库里可达 200 条、单条 20000 字符, 而模型上下文有限:
+    这里**裁剪而不是拒绝**(旧实现超过 20 条直接 400, 长对话从此无法继续),
+    并保证: 只含 user/assistant、无空消息、同角色相邻合并、首条是 user。
+    """
+    msgs: list[dict] = []
+    for h in history:
+        if not (isinstance(h, dict) and h.get("role") in ("user", "assistant")
+                and isinstance(h.get("content"), str)):
+            continue
+        text = h["content"].strip()
+        if not text:
+            continue
+        if len(text) > HIST_MSG_CHARS:
+            text = text[:HIST_MSG_CHARS] + "\n[……内容过长，已截断]"
+        if msgs and msgs[-1]["role"] == h["role"]:
+            msgs[-1]["content"] += "\n\n" + text
+        else:
+            msgs.append({"role": h["role"], "content": text})
+    total = len(msgs)
+    msgs = msgs[-HIST_MAX_MSGS:]
+    while len(msgs) > 1 and sum(len(m["content"]) for m in msgs) > HIST_BUDGET:
+        msgs.pop(0)
+    while msgs and msgs[0]["role"] != "user":
+        msgs.pop(0)
+    return msgs, total - len(msgs)
+
+
 def _ask_args(payload: dict):
-    """问答类接口的公共入参校验: 文档 / 问题 / 历史(过滤 system 防注入)。"""
+    """问答类接口的公共入参校验: 文档 / 问题 / 历史(过滤 system 防注入)。
+
+    返回 (文档, 问题, 规整后的历史, 被省略的历史条数)。
+    """
     current = _document(str(payload.get("doc", "")))
     question = str(payload.get("question", "")).strip()
     if not question or len(question) > 4000:
         raise HTTPException(400, "问题为空或过长(上限 4000 字符)")
     history = payload.get("history") or []
-    if not isinstance(history, list) or len(history) > 20:
+    if not isinstance(history, list):
         raise HTTPException(400, "对话历史格式无效")
-    clean = []
-    for h in history:
-        if (isinstance(h, dict) and h.get("role") in ("user", "assistant")
-                and isinstance(h.get("content"), str)
-                and len(h["content"]) <= 8000):
-            clean.append({"role": h["role"], "content": h["content"]})
-    return current, question, clean
+    clean, dropped = _clean_history(history)
+    return current, question, clean, dropped
+
+
+def _usage_event(tr) -> dict | None:
+    """本次请求的 token 用量(服务商没返回则 None), 附上模型窗口供前端算占比。"""
+    u = getattr(tr, "usage", None)
+    if not u:
+        return None
+    return {"prompt_tokens": u["prompt_tokens"],
+            "completion_tokens": u["completion_tokens"],
+            "window": context_window(tr.model)}
 
 
 def _qa_cfg() -> TransConfig:
@@ -1254,7 +1299,7 @@ def _qa_cfg() -> TransConfig:
 @app.post("/api/ask")
 async def ask_doc(payload: dict) -> dict:
     """基于当前文档全文的 AI 问答(非流式, 保留给简单调用方)。"""
-    current, question, clean = _ask_args(payload)
+    current, question, clean, _ = _ask_args(payload)
     cfg: TransConfig = _qa_cfg()
     try:
         tr = Translator(cfg, STATE["cache"])
@@ -1270,7 +1315,7 @@ async def ask_doc(payload: dict) -> dict:
 @app.post("/api/ask-stream")
 async def ask_stream(payload: dict) -> StreamingResponse:
     """流式问答(SSE): delta 事件逐块推送, done/failure 收尾。"""
-    current, question, clean = _ask_args(payload)
+    current, question, clean, dropped = _ask_args(payload)
     cfg: TransConfig = _qa_cfg()
     try:
         tr = Translator(cfg, STATE["cache"])
@@ -1279,8 +1324,13 @@ async def ask_stream(payload: dict) -> StreamingResponse:
 
     async def gen():
         try:
+            if dropped:
+                yield _sse("note", {"text": f"较早的 {dropped} 条对话因长度限制未带入本次提问"})
             async for delta in tr.ask_stream(question, _fulltext(current), clean):
                 yield _sse("delta", {"text": delta})
+            usage = _usage_event(tr)
+            if usage:
+                yield _sse("usage", usage)
             yield _sse("done", {"ok": True})
         except RuntimeError as e:
             yield _sse("failure", {"message": str(e)})
@@ -1317,7 +1367,7 @@ async def agent_confirm(payload: dict) -> dict:
 @app.post("/api/agent-stream")
 async def agent_stream(payload: dict) -> StreamingResponse:
     """Agent 问答(SSE): 可调用 GitHub/网页工具, L2 工具需用户授权。"""
-    current, question, clean = _ask_args(payload)
+    current, question, clean, dropped = _ask_args(payload)
     cfg: TransConfig = _qa_cfg()
     try:
         tr = Translator(cfg, STATE["cache"])
@@ -1345,6 +1395,8 @@ async def agent_stream(payload: dict) -> StreamingResponse:
             return bool(item["allow"])
 
         try:
+            if dropped:
+                yield _sse("note", {"text": f"较早的 {dropped} 条对话因长度限制未带入本次提问"})
             if "flash" in (cfg.model or "").lower():
                 yield _sse("note", {
                     "text": "当前是 flash 类模型，多轮工具调用容易跑偏，"
@@ -1367,6 +1419,9 @@ async def agent_stream(payload: dict) -> StreamingResponse:
                 else:
                     yield _sse(kind, val if isinstance(val, dict)
                                else {"text": val})
+            usage = _usage_event(tr)
+            if usage:
+                yield _sse("usage", usage)
             yield _sse("done", {"ok": True})
         except RuntimeError as e:
             yield _sse("failure", {"message": str(e)})
@@ -1382,6 +1437,32 @@ async def agent_stream(payload: dict) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/qa/context")
+async def qa_context(payload: dict) -> dict:
+    """发送前估算: 下一次提问会带多少上下文(token, 粗估)。
+
+    = 系统提示 + 截断后的全文 + 规整后的历史(+ Agent 工具定义)。
+    真实用量以流式回答结束时的 usage 事件为准, 这里只用于打开对话/切换
+    会话时先给用户一个数量级。
+    """
+    current = _document(str(payload.get("doc", "")))
+    history = payload.get("history") or []
+    if not isinstance(history, list):
+        raise HTTPException(400, "对话历史格式无效")
+    agent_on = bool(payload.get("agent"))
+    clean, dropped = _clean_history(history)
+    cfg: TransConfig = _qa_cfg()
+    model = cfg.model or PROVIDERS[cfg.provider]["model"]
+    text = _fulltext(current, AGENT_BUDGET if agent_on else QA_BUDGET)
+    parts = [AGENT_PROMPT if agent_on else QA_PROMPT, text]
+    parts += [m["content"] for m in clean]
+    if agent_on:
+        parts.append(json.dumps(agent.TOOLS, ensure_ascii=False))
+    tokens = sum(estimate_tokens(p) for p in parts)
+    return {"tokens": tokens, "window": context_window(model),
+            "model": model, "dropped": dropped}
 
 
 @app.post("/api/translate-text")
