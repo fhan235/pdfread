@@ -52,7 +52,7 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) L783 · `GET /api/epub-res/
 问答上下文：`POST /api/qa/context`（发送前估算下次提问的 token 占用）；流式问答结束前推 `usage` 事件（接口返回的真实 token 数 + 模型窗口）。
 问答会话：`GET /api/qa/sessions?lib=` · `POST /api/qa/sessions`（新建/更新，返回 id）· `POST /api/qa/sessions/delete`
 文库：`GET /api/library` L425 · folders L430-451 · documents move/tags/remove L454-481 · `POST /api/library/open` L495 · `POST /api/library/progress` L484
-划线：`GET /api/words/{n}` L527 · `GET/POST /api/highlights` · `POST /api/highlights/delete`
+划线：`GET /api/words/{n}` L527 · `GET/POST /api/highlights` · `POST /api/highlights/color`(改色) · `POST /api/highlights/delete`
 文内链接：`GET /api/links/{n}`(本页指向文档内其他位置的链接, 仅 PDF) L545
 设置：`GET/POST /api/settings`（model/qa_model/base_url/proxy 覆盖，models 候选列表）L684/L714 · `GET/POST /api/parse-settings`（论文模式选项）L761/L768
 版本更新：`GET /api/update/check`(含 `apply_block` 不可一键安装的原因) L1381 · `POST /api/update/download`(下载 + SHA-256 校验) L1482 · `POST /api/update/apply`(用户确认后: 暂存并启动安装器, 随后本进程退出) L1491
@@ -103,6 +103,8 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) L783 · `GET /api/epub-res/
 
 ## 核心机制备忘
 
+- **划线颜色**：4 色（黄/绿/蓝/粉），存在 `highlights.color`，前端用 `.hl.c-green` 等类染色（黄色是默认底色，不加类）。两处浮动条共用同一套 `.hlcolors i` 色点：`#hlConfirm` 里选的是**下一次**划线的颜色（记在 localStorage `hlColor`，预览高亮同步换色）；`#hlPop` 里给**已有的**这条划线改色（`POST /api/highlights/color`，只改 color 列，不碰坐标）。非法颜色后端回落黄色，改色时非法颜色 400、划线不存在 404。`document` 上用**捕获阶段**监听色点点击并 `stopPropagation`，因为 `#hlConfirm` 外点会触发「取消选择」、`#hlPop` 外点会关浮层。
+
 - **PDF 渲染**：页面→SVG 矢量图（`text_as_path`，任意缩放不失真）；`/api/page/{n}.png` 保留作回退。左栏是图，不是文本。
 - **EPUB/TXT 渲染**：左栏按章节请求 `/api/chapter/{n}` 的净化 HTML；EPUB 图片经 `/api/epub-res` 提供（前端把 `__EPUB_RES__` 占位前缀替换为真实端点）。
 - **划线坐标**：以 PDF 点存入 SQLite，前端按 `INFO.sizes` 换算成 % 定位 → 缩放/换 DPI 不错位。EPUB/TXT 不支持划线。
@@ -123,7 +125,7 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) L783 · `GET /api/epub-res/
 - **Ctrl/⌘+滚轮缩放**：`setZoom(v, keepPos)` 的 `keepPos` 用于滚轮缩放 —— 缩放改变版面高度后浏览器会自动挪动 `scrollTop` 保持锚点（看起来就是边放大边滚动），滚动同步还会把它镜像到另一栏。因此滚轮缩放先记下 `topPage(left)` 的（页码, 页内比例），`applyPrefs()` 后强制重排并滚回同一锚点，同时给 `suppress` 设窗口挡住回弹事件，右栏完全不动 —— 只放大，不滚动。wheel 事件的 `preventDefault`（`passive:false`）拦的是浏览器整页缩放和原生滚动，拦不住这种重排引起的位移，两者要分开处理。
 - **主题与画布底色**：主题变量的覆盖（`body.light` / `body.theme-paper` / `body.theme-green` / 自定义）全挂在 **body** 上，而 CSS 变量只向下继承 —— `html`（即 `:root`）永远只能取到深色默认值。因此**背景只能画在 body 上，绝不能给 `html` 加 `background: var(--bg)`**：那样过滚动（macOS 橡皮筋）露出的画布会是近黑色，浅色主题下表现为「滚轮下拉整窗黑屏」。html 不画背景时，body 的背景按规范传播到画布，始终跟随主题。另配 `overscroll-behavior`（html/body 用 `none`、`.pane` 用 `contain`）从源头掐掉滚动链外溢。
 - **导入查重**：三个入口（`/api/open`、`/api/upload`、`/api/open-url`）在解析前先算文件 **SHA-256**（`file_sha256()`，分块读，跑在 `to_thread` 里不阻塞事件循环），命中 `documents.sha256` 则返回 **409 + 已有记录**，前端弹窗给「打开已有的 / 仍然导入一份 / 取消」。`force=1` 跳过检查（用户已确认）。**同路径不算重复**（那是再次打开同一文件，不该打扰）；上传命中时会先删掉刚落盘的副本再返回，不留垃圾。只按内容哈希判定，字节不同就绝不报重复（零误报）；哈希为空（旧记录、读文件失败）一律不参与判重，`/api/library/open` 会顺带回填哈希让老记录逐步获得判重能力。
-- **顶栏布局**：控件按用途包在 `header .grp` 里，**组内 `inline-flex` 不换行、换行以整组为单位**，组间用 `.grp + .grp::before` 画细竖线。窄窗口靠 `style.css` 末尾的媒体查询逐级让位（1520 缩字号滑块 → 1400 隐字号 → 1320 隐缩放 → 1100 隐同步与 label），把顶栏锁在单行 47px；让位的都是设置面板或快捷键另有入口的低频控件。**媒体查询必须放文件末尾**：同优先级下后出现的规则胜出，放前面会被后面的 `.fontctl`/`.zoomctl` 基础规则覆盖掉（踩过）。
+- **顶栏布局**：控件分**三大块**（`header .blk`）：系统（文库/打开 · 跳到/目录/缩放 · 主题/设置/新版）、AI 翻译对照（页码/开始翻译 · 润色/导出 · 原文/译文栏/同步 · 译文字号）、AI 问答（`AI 问答`），`退出` 独占最右。块是带淡底色的圆角胶囊（一眼能分开三个功能区），块内再按成套控件包成 `header .grp`，**组内 `inline-flex` 不换行、换行以整组为单位**，组间用 `.grp + .grp::before` 画细竖线；窄窗口下（≤1320px）胶囊的底色/边框/内边距全部让位，只留组间竖线省出横向空间（否则三块各带 16px 内边距会把顶栏从单行 47px 挤成三行 89px）。窄窗口靠 `style.css` 末尾的媒体查询逐级让位（1520 缩字号滑块 → 1400 隐字号 → 1320 隐缩放 → 1100 隐同步与 label），把顶栏锁在单行 47px；让位的都是设置面板或快捷键另有入口的低频控件。**媒体查询必须放文件末尾**：同优先级下后出现的规则胜出，放前面会被后面的 `.fontctl`/`.zoomctl` 基础规则覆盖掉（踩过）。
 - **文库白名单**：`library.db` 里的路径视为用户已授权；普通路径仍需在 roots 白名单内（`_safe_resolve`）。
 - **文库三种呈现**（术语以界面为准）：侧栏**列表**（`libView:"list"`，33px/行，默认，用于快速定位）/ 侧栏**详情**（`libView:"detail"`，154px 卡片，信息摊开）/ **书架**（`body.shelf`，封面网格铺满整窗，用于浏览和整理）。书架由 `setShelf()` 切换，只加一个 body class：`main`/`#qaPanel`/分割条让位，`#libView` 改为横向（文件夹标签在左列），`#libList` 变 grid（`auto-fill minmax(190px,1fr)`，实测 1024–1920 自适应 3–8 列，卡片宽稳定在 194–249px 不被压扁）；返回阅读即还原，侧栏那套规则一行没动。书架下点卡片会自动返回阅读区。注意 `syncLibControls()` 必须在 `loadLibrary()` **之前**调用 —— 后者是异步的，放其后会被旧状态覆盖。
   > 命名约定：界面上只出现「列表 / 详情 / 书架 / 返回阅读」。不要再用"紧凑/舒适/大屏"——前两者描述的是感受而非内容，"大屏"描述的是设备而非功能。列表与详情做成分段控件而非切换按钮，避免"按钮上写着紧凑，到底是当前状态还是点击后的结果"这种歧义。
@@ -143,7 +145,7 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) L783 · `GET /api/epub-res/
 | 改翻译/润色/问答/摘要行为 | 对应 PROMPT（`translate.py` 顶部的 `SYSTEM_PROMPT`/`POLISH_PROMPT`/`QA_PROMPT`/`SUMMARY_PROMPT`，数学格式要求在共用的 `MATH_RULE`）——翻译/润色改后要 bump `cache_model`/`polish_model` 的版本串；摘要的 `summary_model` 绑定实际生效的提示词哈希（含用户自定义），自动失效 |
 | 加主题 | `style.css` 加变量块（仿 `body.theme-paper`）+ `prefs.js` 的 `THEME_ORDER/NAMES` + index.html 的 segTheme 按钮 |
 | 补公式语法 | 一般不用动（KaTeX 覆盖面足够）；LLM 常用而 KaTeX 没有的命令加到 `js/mathtex.js` 的 `TEX_MACROS`，KaTeX 不认的文档级环境在 `texNormalize()` 里剥掉；样式见 `style.css`「数学公式」区块。升级 KaTeX：替换 `static/vendor/katex/` 下的 `katex.min.{js,css}` 与 `fonts/*.woff2` |
-| 加划线颜色 | `library.py` `VALID_COLORS` + `style.css` `.hl` 样式 + index.html `#hlConfirm`/`#hlPop` 加按钮 |
+| 加划线颜色 | 颜色在 `library.VALID_COLORS`、`style.css` 的 `.hl.c-*`、`js/highlight.js` 的 `HL_COLORS` 三处；`#hlConfirm`/`#hlPop` 里的 `.hlcolors i` 是共用色点，无需改 JS 之外的逻辑 |
 | 加 API | `server.py` 路由区 + `library.py` 方法 + 前端对应 js 文件用 `libPost` 调用 |
 | 改文库 UI | `style.css`「文库侧栏」/「列表行」/「文库书架」区块 + `js/library.js`；界面用词见「文库三种呈现」的命名约定 |
 | 段落识别优化 | `extract.py`（通用）/ `paper.py`（论文模式） |

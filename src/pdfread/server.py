@@ -667,6 +667,18 @@ def add_mark(payload: dict) -> dict:
         raise HTTPException(400, str(exc)) from None
 
 
+@app.post("/api/highlights/color")
+def recolor_mark(payload: dict) -> dict:
+    try:
+        ok = _library().set_highlight_color(
+            int(payload.get("id", 0)), str(payload.get("color", "")))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    if not ok:
+        raise HTTPException(404, "划线不存在")
+    return {"ok": True}
+
+
 @app.post("/api/highlights/delete")
 def delete_mark(payload: dict) -> dict:
     _library().delete_highlight(int(payload.get("id", 0)))

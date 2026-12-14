@@ -67,6 +67,13 @@
   }
   header .grp > label { flex: 0 0 auto; }
   header .dash { color: var(--dim); }
+  /* 三大块(系统 / AI 翻译对照 / AI 问答): 每块一个淡底色圆角胶囊, 块与块
+     之间一眼能分开; 换行以整块为单位, 块内的 .grp 仍各自整组不拆散。
+     flex-wrap 允许块内的组在极窄窗口下折行, 但常规宽度下保持单行 */
+  header .blk { display: inline-flex; align-items: center; flex-wrap: wrap;
+                gap: 4px 8px; padding: 2px 8px; border-radius: 9px;
+                background: #ffffff08; border: 1px solid var(--line); }
+  body.light header .blk { background: #00000005; }
   /* ---------- 文档标题栏(功能栏下面一行) ---------- */
   #docbar { display: flex; align-items: baseline; gap: 10px;
             padding: 6px 16px; background: var(--panel);
@@ -736,6 +743,9 @@
   .hlayer { position: absolute; inset: 0; cursor: text; }
   .hl { position: absolute; background: #ffd54a; opacity: .38;
         mix-blend-mode: multiply; border-radius: 2px; cursor: pointer; }
+  .hl.c-green { background: #5fd068; }
+  .hl.c-blue  { background: #5aa9ff; }
+  .hl.c-pink  { background: #ff7eb6; }
   .hl:hover { opacity: .55; }
   .hl.preview { opacity: .28; pointer-events: none; }
   #hlPop, #hlConfirm { display: none; position: fixed; z-index: 70;
@@ -743,7 +753,19 @@
            border-radius: 8px; padding: 6px;
            box-shadow: 0 8px 24px #00000080; }
   #hlPop button, #hlConfirm button { font-size: 12px; padding: 4px 12px; }
-  #hlConfirm { gap: 6px; }
+  #hlConfirm { gap: 6px; align-items: center; }
+  /* 划线颜色选择: 色点; 当前选中的加描边环, 记住上次选择 */
+  .hlcolors { display: inline-flex; gap: 5px; align-items: center; }
+  .hlcolors i { width: 16px; height: 16px; border-radius: 50%; cursor: pointer;
+                border: 2px solid transparent; box-sizing: border-box;
+                background: var(--c); }
+  .hlcolors i:hover { transform: scale(1.12); }
+  .hlcolors i.on { border-color: var(--fg); }
+  .hlcolors i[data-c="yellow"] { --c: #ffd54a; }
+  .hlcolors i[data-c="green"]  { --c: #5fd068; }
+  .hlcolors i[data-c="blue"]   { --c: #5aa9ff; }
+  .hlcolors i[data-c="pink"]   { --c: #ff7eb6; }
+  #hlPop { display: none; gap: 8px; align-items: center; }
   /* ---------- 文内链接(引用跳转) ---------- */
   /* 叠在划线层之上; 图层本身不接收事件, 只有热区可点, 其余位置照常拖选划线 */
   .llayer { position: absolute; inset: 0; pointer-events: none; }
@@ -880,6 +902,10 @@
     header { gap: 4px 6px; padding: 7px 10px; }
     header .grp { gap: 4px; }
     header .grp + .grp::before { margin-right: 2px; }
+    /* 窄窗口下块胶囊让位: 去掉底色/边框/内边距省出横向空间, 块内仍靠
+       .grp 的竖线分组, 信息层次不丢, 也不再因胶囊把顶栏挤成多行 */
+    header .blk { gap: 4px 6px; padding: 0; background: none;
+                  border: 0; border-radius: 0; }
     button { padding: 6px 8px; }
     .zoomctl { display: none; }   /* 缩放改走: Ctrl/⌘ + 滚轮 */
   }

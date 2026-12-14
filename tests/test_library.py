@@ -694,3 +694,30 @@ def test_qa_context_estimate(client, make_pdf):
         "doc": doc["doc"], "history": "x"}).status_code == 400
     assert client.post("/api/qa/context", json={
         "doc": "nope", "history": []}).status_code == 410
+
+
+# ---------- 划线颜色 ----------
+
+def test_highlight_color_roundtrip_and_recolor(client, make_pdf):
+    doc = opened(client, make_pdf("hlc.pdf", "Highlight colors."))
+    rects = [[10, 10, 60, 24]]
+    r = client.post("/api/highlights", json={
+        "doc": doc["doc"], "page": 1, "rects": rects, "color": "green"})
+    assert r.status_code == 200 and r.json()["color"] == "green"
+    hid = r.json()["id"]
+    # 非法颜色回落黄色, 不报错
+    r2 = client.post("/api/highlights", json={
+        "doc": doc["doc"], "page": 1, "rects": rects, "color": "javascript:x"})
+    assert r2.json()["color"] == "yellow"
+
+    # 改色
+    assert client.post("/api/highlights/color",
+                       json={"id": hid, "color": "pink"}).status_code == 200
+    items = client.get("/api/highlights", params={"doc": doc["doc"]}).json()["items"]
+    assert {i["id"]: i["color"] for i in items}[hid] == "pink"
+
+    # 非法颜色 400, 不存在的划线 404
+    assert client.post("/api/highlights/color",
+                       json={"id": hid, "color": "red"}).status_code == 400
+    assert client.post("/api/highlights/color",
+                       json={"id": 99999, "color": "blue"}).status_code == 404

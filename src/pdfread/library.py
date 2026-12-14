@@ -313,6 +313,17 @@ class Library:
                                (highlight_id,))
             self._conn.commit()
 
+    def set_highlight_color(self, highlight_id: int, color: str) -> bool:
+        """改某条划线的颜色; 颜色不合法抛 ValueError, 划线不存在返回 False。"""
+        if color not in VALID_COLORS:
+            raise ValueError("颜色无效")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE highlights SET color = ? WHERE id = ?",
+                (color, highlight_id))
+            self._conn.commit()
+            return cur.rowcount > 0
+
     def list_highlights(self, doc_id: int) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(

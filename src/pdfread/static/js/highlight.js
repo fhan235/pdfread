@@ -34,13 +34,32 @@ function renderMarks(page) {
   layer.querySelectorAll(".hl").forEach((el) => el.remove());
   const [pw, ph] = INFO.sizes[page - 1] || [612, 792];
   for (const m of (marksByDoc[INFO.doc] || {})[page] || []) {
-    for (const r of m.rects) layer.appendChild(hlDiv(r, pw, ph, m.id, ""));
+    for (const r of m.rects) layer.appendChild(hlDiv(r, pw, ph, m.id, "", m.color));
   }
 }
 
-function hlDiv(r, pw, ph, id, cls) {
+/* 划线颜色: 与 library.VALID_COLORS 一致; 记住上次选择(新划线沿用) */
+const HL_COLORS = ["yellow", "green", "blue", "pink"];
+let hlColor = "yellow";
+try {
+  const c = localStorage.getItem("hlColor");
+  if (HL_COLORS.includes(c)) hlColor = c;
+} catch (e) { /* 隐私模式下不可用 */ }
+
+function hlColorClass(c) {
+  return HL_COLORS.includes(c) && c !== "yellow" ? " c-" + c : "";
+}
+
+/* 同步两处色点(新划线浮层 / 已有划线浮层)的选中态 */
+function paintHlColors(current) {
+  document.querySelectorAll(".hlcolors i").forEach((el) => {
+    el.classList.toggle("on", el.dataset.c === current);
+  });
+}
+
+function hlDiv(r, pw, ph, id, cls, color) {
   const el = document.createElement("div");
-  el.className = "hl" + cls;
+  el.className = "hl" + hlColorClass(color) + cls;
   if (id) el.dataset.hid = id;
   el.style.left = (r[0] / pw * 100) + "%";
   el.style.top = (r[1] / ph * 100) + "%";
@@ -125,7 +144,7 @@ function previewSelection() {
   layer.querySelectorAll(".hl.preview").forEach((el) => el.remove());
   const [pw, ph] = sizes[page - 1] || [612, 792];
   for (const r of selectionRects(words, start, cur)) {
-    layer.appendChild(hlDiv(r, pw, ph, 0, " preview"));
+    layer.appendChild(hlDiv(r, pw, ph, 0, " preview", hlColor));
   }
 }
 
@@ -198,7 +217,8 @@ function confirmSelection(doc, page, layer, rects, text, x, y) {
   pendingMark = { doc, page, rects, layer, text, x, y };
   const pop = $("#hlConfirm");
   pop.style.display = "flex";   // 按钮并排
-  pop.style.left = Math.min(x, window.innerWidth - 280) + "px";
+  paintHlColors(hlColor);
+  pop.style.left = Math.min(x, window.innerWidth - 380) + "px";
   pop.style.top = (y + 8) + "px";
 }
 
@@ -238,7 +258,7 @@ left.addEventListener("dblclick", (e) => {
     const layer = wrap.querySelector(".hlayer");
     const rects = selectionRects(words, idx, idx);
     const [pw, ph] = sizes[page - 1] || [612, 792];
-    for (const r of rects) layer.appendChild(hlDiv(r, pw, ph, 0, " preview"));
+    for (const r of rects) layer.appendChild(hlDiv(r, pw, ph, 0, " preview", hlColor));
     confirmSelection(doc, page, layer, rects,
                      selectionText(words, idx, idx), e.clientX, e.clientY);
   }).catch(() => {});
@@ -251,7 +271,8 @@ $("#hlOk").onclick = async () => {
   if (!p) return;
   try {
     // 保存到发起手势时的文档快照, 即使期间切换了标签也不串档
-    const r = await libPost("/api/highlights", { doc: p.doc, page: p.page, rects: p.rects });
+    const r = await libPost("/api/highlights", {
+      doc: p.doc, page: p.page, rects: p.rects, color: hlColor });
     if (!r.ok) throw new Error(await errText(r));
     const m = await r.json();
     const bag = (marksByDoc[p.doc] = marksByDoc[p.doc] || {});
@@ -270,12 +291,61 @@ left.addEventListener("click", (e) => {
   if (!hl || !hl.dataset.hid || !hl.closest(".hlayer")) return;
   const pop = $("#hlPop");
   pop.dataset.hid = hl.dataset.hid;
-  pop.style.display = "block";
-  pop.style.left = Math.min(e.clientX, window.innerWidth - 130) + "px";
+  pop.style.display = "flex";
+  paintHlColors(hlColorOf(+hl.dataset.hid));
+  pop.style.left = Math.min(e.clientX, window.innerWidth - 250) + "px";
   pop.style.top = (e.clientY + 8) + "px";
 });
 
 function hideHlPop() { $("#hlPop").style.display = "none"; }
+
+/* 在当前文档的划线里按 id 找记录(改色/取色用) */
+function findMark(id) {
+  const bag = (INFO && marksByDoc[INFO.doc]) || {};
+  for (const p of Object.keys(bag)) {
+    const m = bag[p].find((x) => x.id === id);
+    if (m) return { m, page: +p };
+  }
+  return null;
+}
+function hlColorOf(id) {
+  const f = findMark(id);
+  return f ? f.m.color || "yellow" : hlColor;
+}
+
+/* 色点: 新划线浮层里 = 选下一次划线的颜色(并记住);
+   已有划线浮层里 = 给这条划线改色。两处共用同一套色点, 靠所在浮层区分 */
+document.addEventListener("click", async (e) => {
+  const dot = e.target.closest(".hlcolors i");
+  if (!dot) return;
+  e.stopPropagation();
+  const c = dot.dataset.c;
+  if (!HL_COLORS.includes(c)) return;
+  if (dot.closest("#hlPop")) {
+    const id = +$("#hlPop").dataset.hid;
+    const f = findMark(id);
+    if (!f) return;
+    try {
+      const r = await libPost("/api/highlights/color", { id, color: c });
+      if (!r.ok) throw new Error(await errText(r));
+      f.m.color = c;
+      renderMarks(f.page);
+      paintHlColors(c);
+    } catch (err) {
+      $("#runStatus").textContent = "改色失败：" + err;
+    }
+    return;
+  }
+  hlColor = c;
+  try { localStorage.setItem("hlColor", c); } catch (err) { /* ignore */ }
+  paintHlColors(c);
+  // 预览高亮同步换色, 所见即所得
+  document.querySelectorAll(".hl.preview").forEach((el) => {
+    el.classList.remove("c-green", "c-blue", "c-pink");
+    const k = hlColorClass(c).trim();
+    if (k) el.classList.add(k);
+  });
+}, true);
 
 /* 划词翻译气泡 */
 function showTrPop(text, x, y) {
