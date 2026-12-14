@@ -26,33 +26,71 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
-def load() -> dict:
+class ConfigError(RuntimeError):
+    """配置文件存在但读不出来(损坏/权限/半写入)。
+
+    必须与「文件不存在」区分开: 两者都返回 {} 的话, 后续任何 setter 都会
+    基于空字典 save(), 把密钥、profiles、history 整个覆盖掉 —— 而
+    `_register()` 每打开一次文档就写一次 history, 用户无感知就丢光配置。
+    """
+
+
+def _read(p: Path) -> dict:
+    """读取并规整一份配置; 读不出来时抛 ConfigError。"""
+    try:
+        with p.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"配置文件无法读取({type(exc).__name__})") from None
+    if not isinstance(data, dict):
+        raise ConfigError("配置文件内容不是 JSON 对象")
+    for field in ("keys", "profiles"):
+        if field in data and not isinstance(data[field], dict):
+            data[field] = {}
+    return data
+
+
+def _source_path() -> Path:
     p = config_path()
     # 首次读取即迁移到持久目录，保留旧文件以便回退。
     if not p.is_file() and not os.environ.get("PDFREAD_CONFIG_DIR"):
         p = cache_dir() / "config.json"
+    return p
+
+
+def load_strict() -> dict:
+    """供「写之前的读」使用: 文件不存在返回 {}, 存在但读不出则抛 ConfigError。"""
+    p = _source_path()
     if not p.is_file():
         return {}
+    data = _read(p)
+    if p != config_path():
+        with _LOCK:
+            if not config_path().exists():
+                save(data)
+    return data
+
+
+def load() -> dict:
+    """只读用途: 读不出来时降级为空配置(调用方只是取值, 不会回写)。"""
     try:
-        with p.open("r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if not isinstance(data, dict):
-            return {}
-        for field in ("keys", "profiles"):
-            if field in data and not isinstance(data[field], dict):
-                data[field] = {}
-        if p != config_path():
-            with _LOCK:
-                if not config_path().exists():
-                    save(data)
-        return data
-    except Exception:
+        return load_strict()
+    except ConfigError:
         return {}
 
 
 def save(data: dict) -> None:
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    # 旧文件存在却读不出来时, 先留一份副本再覆盖(密钥可能还能人工捞回)
+    if p.is_file():
+        try:
+            _read(p)
+        except ConfigError:
+            try:
+                p.replace(p.with_suffix(".json.corrupt"))
+            except OSError:
+                pass
     with _LOCK:
         fd, name = tempfile.mkstemp(prefix="config-", suffix=".tmp", dir=p.parent)
         tmp = Path(name)
@@ -79,7 +117,7 @@ def set_key(env_name: str, value: str) -> None:
     if not env_name:
         return
     with _LOCK:
-        data = load()
+        data = load_strict()
         keys = data.setdefault("keys", {})
         value = (value or "").strip()
         if value:
@@ -109,7 +147,7 @@ def get_proxy() -> str:
 
 def set_proxy(value: str) -> None:
     with _LOCK:
-        data = load()
+        data = load_strict()
         value = (value or "").strip()
         if value:
             data["proxy"] = value
@@ -127,7 +165,7 @@ def update_translation(provider: str, model=None, base_url=None, key=None,
     from .translate import PROVIDERS
 
     with _LOCK:
-        data = load()
+        data = load_strict()
         data["provider"] = provider
         profile = data.setdefault("profiles", {}).setdefault(provider, {})
         for name, value in (("model", model), ("base_url", base_url),
@@ -178,7 +216,7 @@ def get_parse() -> dict:
 
 def set_parse(values: dict) -> dict:
     with _LOCK:
-        data = load()
+        data = load_strict()
         current = data.get("parse", {})
         current = dict(current) if isinstance(current, dict) else {}
         current.update({k: v for k, v in (values or {}).items() if k in PARSE_DEFAULTS})
@@ -199,7 +237,7 @@ def get_summary_prompt() -> str:
 def set_summary_prompt(value: str) -> str:
     """写入或清除自定义摘要提示词(空串 = 恢复默认)。"""
     with _LOCK:
-        data = load()
+        data = load_strict()
         value = (value or "").strip()
         if value:
             data["summary_prompt"] = value[:SUMMARY_PROMPT_MAX]
@@ -218,13 +256,13 @@ def add_history(path: str, name: str = "") -> None:
     with _LOCK:
         items = [x for x in get_history() if isinstance(x, dict) and x.get("path") != str(path)]
         items.insert(0, {"path": str(path), "name": name or os.path.basename(path)})
-        data = load()
+        data = load_strict()
         data["history"] = items[:HISTORY_MAX]
         save(data)
 
 
 def remove_history(path: str) -> None:
     with _LOCK:
-        data = load()
+        data = load_strict()
         data["history"] = [x for x in get_history() if not isinstance(x, dict) or x.get("path") != str(path)]
         save(data)

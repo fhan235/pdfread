@@ -100,6 +100,9 @@ _ARXIV_MARK = re.compile(r"arxiv:\d{4}\.\d{4,5}", re.I)
 
 # ---------- 图表区域 ----------
 
+_GRID_SPAN = 256   # 单个框在空间网格里最多跨多少格(防网格爆炸)
+
+
 def _merge_boxes(raw: list[list[float]], min_ratio: float = 0.5) -> list[list[float]]:
     """合并有实质重叠的矩形。
 
@@ -119,9 +122,14 @@ def _merge_boxes(raw: list[list[float]], min_ratio: float = 0.5) -> list[list[fl
         sb = (b[2] - b[0]) * (b[3] - b[1])
         return inter / max(min(sa, sb), 1.0)
 
-    # 网格边长取框宽高中位数, 保证每格内候选数量可控
+    # 网格边长取框宽高中位数, 保证每格内候选数量可控。
+    # 下限之外还要受「最大框跨度」约束: 调用方若漏传了超大框(越界矩形),
+    # 按中位数展开会产生天文数字级的网格单元, 这里直接把边长抬上去,
+    # 让它最多跨 _GRID_SPAN 格 —— 退化成粗筛, 结果仍由 ratio() 精确判定。
+    span = max(max(b[2] - b[0], b[3] - b[1]) for b in raw)
     cell = max(
-        median([b[2] - b[0] for b in raw] + [b[3] - b[1] for b in raw]), 20.0
+        median([b[2] - b[0] for b in raw] + [b[3] - b[1] for b in raw]),
+        20.0, span / _GRID_SPAN,
     )
 
     boxes = [list(b) for b in raw]
@@ -198,23 +206,29 @@ def _fig_boxes(
     if not raw:
         return []
 
-    raw = _merge_boxes(raw)
-
     page_area = page.rect.width * page.rect.height
-    out: list[tuple[float, float, float, float]] = []
-    for b in raw:
+
+    def keep(b) -> bool:
         x0, y0, x1, y1 = b
         # 越出页面边界的框多为背景/裁剪矩形, 会误吞正文
         if (
             x0 < page.rect.x0 - 2 or y0 < page.rect.y0 - 2
             or x1 > page.rect.x1 + 2 or y1 > page.rect.y1 + 2
         ):
-            continue
+            return False
         # 过滤异常大的区域, 避免吞掉正文
-        if (x1 - x0) * (y1 - y0) >= page_area * 0.42:
-            continue
-        out.append((x0, y0, x1, y1))
-    return out
+        return (x1 - x0) * (y1 - y0) < page_area * 0.42
+
+    # **必须在合并之前过滤**: _merge_boxes 的网格边长取所有框宽高的中位数,
+    # 一个坐标极大的绘制框(实测 ±1e7)会被展开成上亿个网格单元, 解析直接卡死;
+    # 另外整页背景框若先参与合并, 会把页内真实图框吸进去, 再被面积过滤整体丢弃,
+    # 导致该页图表识别全部失效。
+    raw = [b for b in raw if keep(b)]
+    if not raw:
+        return []
+
+    # 合并后可能长大(多个子图连成一片), 需要再过滤一次
+    return [tuple(b) for b in _merge_boxes(raw) if keep(b)]
 
 
 def _in_boxes(l: Line, boxes: list[tuple[float, float, float, float]]) -> bool:

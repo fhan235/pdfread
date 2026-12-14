@@ -41,6 +41,7 @@ from .library import Library
 from .pdfworker import (inspect_pdf, page_links, page_words, render_page,
                         render_page_svg, render_thumb)
 from .paths import cache_dir, config_dir, static_dir, uploads_dir
+from .settings import ConfigError
 from .translate import (AGENT_PROMPT, PROVIDERS, QA_PROMPT, Cache, TransConfig,
                         Translator, context_window, estimate_tokens)
 
@@ -270,6 +271,19 @@ def _document(doc: str = "") -> dict:
     if current is None:
         raise HTTPException(410 if doc else 400, "文档已过期，请重新打开" if doc else "尚未加载 PDF")
     return current
+
+
+@app.exception_handler(ConfigError)
+async def _config_error(request, exc: ConfigError) -> JSONResponse:
+    """配置文件损坏时给出可操作提示, 而不是 500 traceback。
+
+    此时所有写配置的操作都会被拒绝 —— 这是有意的: 基于空配置回写会把
+    密钥与历史整个覆盖掉(见 settings.ConfigError)。
+    """
+    return JSONResponse(
+        {"detail": f"{exc}。请检查或删除配置文件后重试："
+                   f"{config_dir() / 'config.json'}"},
+        status_code=500)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -553,16 +567,23 @@ def qa_sessions_list(lib: int = 0) -> dict:
 @app.post("/api/qa/sessions")
 def qa_session_save(payload: dict) -> dict:
     """新建或更新一个对话。返回会话 id(新建时是新分配的)。"""
-    lib = int(payload.get("lib", 0) or 0)
+    try:
+        lib = int(payload.get("lib", 0) or 0)
+        sid = payload.get("id")
+        sid = int(sid) if sid else None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "lib / id 必须是整数") from None
     if lib <= 0:
         raise HTTPException(400, "该文档尚未入库，无法保存对话")
-    sid = payload.get("id")
-    sid = int(sid) if sid else None
     hist = payload.get("hist")
     if not isinstance(hist, list):
         raise HTTPException(400, "hist 必须是数组")
     title = str(payload.get("title", ""))[:120]
-    return {"id": _library().save_qa_session(lib, sid, hist, title)}
+    try:
+        return {"id": _library().save_qa_session(lib, sid, hist, title)}
+    except ValueError as exc:
+        # 文档已被移出文库: 这是"数据没了"而不是服务端故障
+        raise HTTPException(404, str(exc)) from None
 
 
 @app.post("/api/qa/sessions/delete")
@@ -885,7 +906,6 @@ async def set_settings(payload: dict, doc: str = "") -> dict:
                 raise HTTPException(400, "代理端口无效") from None
             if port is not None and not (1 <= port <= 65535):
                 raise HTTPException(400, "代理端口无效")
-        set_proxy(proxy)
     saved = profile(provider)
     model = payload.get("model", old.model if provider == old.provider else saved.get("model", ""))
     base_url = payload.get("base_url", old.base_url if provider == old.provider else saved.get("base_url", ""))
@@ -897,17 +917,21 @@ async def set_settings(payload: dict, doc: str = "") -> dict:
     if key is not None and not PROVIDERS[provider]["key_env"]:
         raise HTTPException(400, "该服务无需密钥")
     summary_prompt = payload.get("summary_prompt")
-    if summary_prompt is not None:
-        if not isinstance(summary_prompt, str):
-            raise HTTPException(400, "设置值必须为字符串")
-        from .settings import set_summary_prompt
-        set_summary_prompt(summary_prompt)   # 空串 = 恢复默认
+    if summary_prompt is not None and not isinstance(summary_prompt, str):
+        raise HTTPException(400, "设置值必须为字符串")
     try:
         cfg = replace(old, provider=provider, model=model.strip(), base_url=base_url.strip())
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     if doc:
         _document(doc)
+    # 落盘统一放在全部校验之后: 否则 base_url 非法时 proxy/提示词已经写进去了,
+    # 接口却返回 400, 用户看到的是"保存失败"但设置已部分生效
+    if proxy is not None:
+        set_proxy(proxy)
+    if summary_prompt is not None:
+        from .settings import set_summary_prompt
+        set_summary_prompt(summary_prompt)   # 空串 = 恢复默认
     update_translation(provider, cfg.model, cfg.base_url, key.strip() if key is not None else None,
                        qa_model.strip() if qa_model is not None else None)
     STATE["cfg"] = cfg

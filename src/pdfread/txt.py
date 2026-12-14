@@ -30,15 +30,64 @@ _CHAPTER = re.compile(
 _WS = re.compile(r"\s+")
 
 
-def _decode(raw: bytes) -> str:
-    """按 BOM → utf-8 → gb18030 → big5 → latin-1 顺序解码。"""
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16")
-    for enc in ("utf-8-sig", "gb18030", "big5"):
+def _mojibake_score(text: str) -> float:
+    """解码结果的「像正常中文」程度, 0~1, 越大越像。
+
+    只按顺序试解码是不够的: GB18030 的字节空间几乎覆盖了 Big5,
+    Big5 正文用 gb18030 解几乎总能"成功", 只是解出一堆生僻字和私用区字符
+    (实测 "第一章 風起雲湧" → "材彻 癬冻撮"), 于是 big5 永远轮不到。
+    因此对每个候选打分再选最高的。
+
+    判据: 汉字里属于常用字的比例(GB2312 可编码, 或落在 Big5 常用字区
+    首字节 0xA4–0xC6), 并对私用区/替换字符重罚 —— 错解码几乎必然产生它们。
+    """
+    cjk = [c for c in text if "\u4e00" <= c <= "\u9fff"]
+    bad = sum(1 for c in text if "\ue000" <= c <= "\uf8ff" or c == "\ufffd")
+    if not cjk:
+        return 1.0 if not bad else 0.0
+    common = 0
+    for c in cjk:
         try:
-            return raw.decode(enc)
-        except UnicodeDecodeError:
+            c.encode("gb2312")
+            common += 1
             continue
+        except UnicodeEncodeError:
+            pass
+        try:
+            b = c.encode("big5")
+        except UnicodeEncodeError:
+            continue
+        if b and 0xA4 <= b[0] <= 0xC6:
+            common += 1
+    return max(0.0, common / len(cjk) - bad / len(cjk))
+
+
+def _decode(raw: bytes) -> str:
+    """按 BOM → utf-8 → (gb18030 / big5 择优) → latin-1 解码。"""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass   # 截断/奇数长度的 UTF-16, 继续按下面的候选试
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    # 两种中文编码都试, 按得分选; 平手时保持 gb18030 优先(简体更常见)
+    best, best_score = None, -1.0
+    sample = raw[:200000]   # 长文件只按开头判别, 避免整本重复解码
+    for enc in ("gb18030", "big5"):
+        try:
+            score = _mojibake_score(sample.decode(enc, errors="replace"))
+        except (UnicodeDecodeError, LookupError):
+            continue
+        if score > best_score:
+            best, best_score = enc, score
+    if best:
+        try:
+            return raw.decode(best)
+        except UnicodeDecodeError:
+            return raw.decode(best, errors="replace")
     return raw.decode("latin-1", errors="replace")
 
 

@@ -7,6 +7,18 @@ const marksByDoc = {};   // 运行时文档 id -> { 页码: [{id, rects, color}]
 const wordsByDoc = {};   // 运行时文档 id -> { 页码: [[x0,y0,x1,y1,词,块,行]] }
 let drag = null;
 
+/* 释放某个运行时文档的缓存。
+
+   文档 id 是服务端生成的 uuid, 关掉再打开同一个文件也是新 id ——
+   旧 key 既不会命中也不会被覆盖, 不显式删除就会随开关次数单调增长
+   (wordsByDoc 每页存着几百个词的坐标, 长文档很可观)。 */
+function dropDocCache(doc) {
+  if (!doc) return;
+  delete marksByDoc[doc];
+  delete wordsByDoc[doc];
+  resetLinkNav(doc);   // navBack 同理(定义在 links.js, 加载顺序在后)
+}
+
 async function loadMarks() {
   if (!INFO || !INFO.doc || !INFO.lib || INFO.fmt !== "pdf") return;
   const doc = INFO.doc;   // 快照: 异步返回时 INFO 可能已指向别的文档
@@ -156,17 +168,28 @@ async function recoverLib() {
   libRecovering = true;
   try {
     const r = await fetch("/api/info?doc=" + encodeURIComponent(INFO.doc));
-    if (!r.ok) return;
+    if (!r.ok) {
+      $("#runStatus").textContent = "文库状态读取失败：" + await errText(r);
+      return;
+    }
     const d = await r.json();
-    if (d.doc !== INFO.doc) return;
+    if (d.doc !== INFO.doc) return;   // 期间切了文档, 这次结果作废
     INFO = d;
     const t = curTab();
     if (t) t.info = d;
-    $("#runStatus").textContent = INFO.lib
-      ? ""
-      : "该文档未登记到文库，划线与阅读进度暂不可用，可尝试重新打开文档";
-  } catch (e) { /* 网络失败保持现状 */ }
-  libRecovering = false;
+    if (INFO.lib) {
+      $("#runStatus").textContent = "";
+      loadMarks();   // 之前因缺 lib 跳过的划线, 恢复后补渲染
+    } else {
+      $("#runStatus").textContent =
+        "该文档未登记到文库，划线与阅读进度暂不可用，可尝试重新打开文档";
+    }
+  } catch (e) {
+    $("#runStatus").textContent = "文库状态读取失败：" + e;
+  } finally {
+    // 必须放 finally: 早期 return 漏掉复位会让本次会话内再也无法恢复
+    libRecovering = false;
+  }
 }
 
 left.addEventListener("mousedown", (e) => {

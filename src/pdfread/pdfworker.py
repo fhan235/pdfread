@@ -49,6 +49,10 @@ def render_page_svg(path: str, num: int, stamp: tuple) -> bytes:
         return doc[num - 1].get_svg_image(text_as_path=True).encode("utf-8")
 
 
+# 缩略图像素总量上限(约 4000x1000): 超出就按比例再缩, 防异常尺寸页面吃爆内存
+_THUMB_MAX_PIXELS = 4_000_000
+
+
 def render_thumb(path: str, width: int = 240) -> bytes:
     """文库封面缩略图: 首页按目标宽度渲染成 PNG。
 
@@ -60,10 +64,18 @@ def render_thumb(path: str, width: int = 240) -> bytes:
             raise ValueError("空文档")
         page = doc[0]
         rect = page.rect
-        if rect.width <= 0:
+        if rect.width <= 0 or rect.height <= 0:
             raise ValueError("页面尺寸异常")
         # 按宽度换算缩放比, 控制在合理范围, 避免超大页面吃内存
         zoom = max(0.05, min(3.0, width / rect.width))
+        # 0.05 的下限对极端尺寸会反向放大: 宽 1e6 pt 的页面算出 0.00024,
+        # 被抬到 0.05 后输出仍有 5 万像素宽; 高瘦页面则会吃满 3.0 上限。
+        # 这里按像素总量再压一次, 保证绝不超过 _THUMB_MAX_PIXELS。
+        pixels = (rect.width * zoom) * (rect.height * zoom)
+        if pixels > _THUMB_MAX_PIXELS:
+            zoom *= (_THUMB_MAX_PIXELS / pixels) ** 0.5
+        if rect.width * zoom < 1 or rect.height * zoom < 1:
+            raise ValueError("页面尺寸异常")
         pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
         return pix.tobytes("png")
 

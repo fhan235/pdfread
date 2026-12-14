@@ -299,3 +299,44 @@ def test_polish_paragraph_fallback_on_bad_reply(client, monkeypatch, tmp_path):
     r = client.get("/api/polish", params={"doc": doc["id"]})
     # 缺失段落回退为原译文, 不丢内容
     assert "润色零" in r.text and "译文一" in r.text
+
+
+# ---------- 配置文件损坏时不得清空密钥 ----------
+
+def test_corrupt_config_is_not_silently_overwritten(tmp_path, monkeypatch):
+    """回归: load() 吞异常返回 {}, 之后任何 setter 都会把密钥整个覆盖掉。
+
+    _register() 每打开一次文档就写一次 history, 用户无感知就丢光配置。
+    """
+    import importlib
+
+    import pytest
+
+    from pdfread import paths, settings
+
+    monkeypatch.setenv("PDFREAD_CONFIG_DIR", str(tmp_path))
+    importlib.reload(paths)
+    importlib.reload(settings)
+    try:
+        settings.set_key("DEEPSEEK_API_KEY", "sk-secret")
+        cfg = settings.config_path()
+        assert settings.load()["keys"]["DEEPSEEK_API_KEY"] == "sk-secret"
+
+        cfg.write_text('{"keys": {"DEEPSEEK', encoding="utf-8")   # 半写入
+        # 写入类操作必须拒绝, 而不是基于空配置覆盖
+        with pytest.raises(settings.ConfigError):
+            settings.add_history("/some/doc.pdf", "doc.pdf")
+        with pytest.raises(settings.ConfigError):
+            settings.set_parse({"paper_mode": "on"})
+        assert cfg.read_text(encoding="utf-8") == '{"keys": {"DEEPSEEK'
+        # 只读取值的调用方降级为空配置, 不抛
+        assert settings.load() == {} and settings.get_parse()["paper_mode"] == "auto"
+
+        # 显式 save() 会先把损坏文件留一份副本再覆盖
+        settings.save({"keys": {"X": "1"}})
+        assert cfg.with_suffix(".json.corrupt").read_text(encoding="utf-8") \
+            == '{"keys": {"DEEPSEEK'
+    finally:
+        monkeypatch.delenv("PDFREAD_CONFIG_DIR", raising=False)
+        importlib.reload(paths)
+        importlib.reload(settings)

@@ -4,7 +4,12 @@
 
 function buildLeft() {
   left.innerHTML = "";
-  if (INFO.doc) delete wordsByDoc[INFO.doc];  // 重新解析后词坐标可能变化, 强制重取
+  // 重新解析后词坐标与划线坐标都可能变化, 一起清掉强制重取
+  // (只清 words 不清 marks 的话, 旧划线会按新页面尺寸错位渲染)
+  if (INFO.doc) {
+    delete wordsByDoc[INFO.doc];
+    delete marksByDoc[INFO.doc];
+  }
   resetLinkNav(INFO.doc);   // 页面重建, 旧的返回位置作废
   const epub = INFO.fmt !== "pdf";   // EPUB/TXT 均走章节渲染
   for (let i = 1; i <= INFO.pages; i++) {

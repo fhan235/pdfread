@@ -176,6 +176,7 @@ async function closeTab(id) {
     body: JSON.stringify({ id }),
   }).catch(() => {});
   tabs.splice(idx, 1);
+  dropDocCache(id);   // 释放该文档的划线/词坐标/返回栈缓存
   if (activeTab === id) {
     activeTab = null;
     running = false;

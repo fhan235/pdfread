@@ -32,7 +32,7 @@ PyMuPDF 解析在独立进程池里跑（崩溃隔离）。
 | `pdfworker.py` | 进程池内执行：解析（带 stamp 防文件中途变更）、渲染 PNG/SVG、词坐标、文内链接 | `inspect_pdf` / `render_page_svg` / `page_words` / `page_links` |
 | `translate.py` | LLM 调用：翻译/润色/问答/摘要 + SQLite 缓存 | `PROVIDERS`（含 `models` 候选列表）；`Translator`（`_chat` 是统一调用点，429/5xx 重试 3 次） |
 | `library.py` | 文库 + 高亮的 SQLite 持久化 | `Library`；表结构在 `_SCHEMA`；`VALID_COLORS` |
-| `settings.py` | 本地配置（API Key 0600、解析选项、打开历史、更新代理、按服务的 model/base_url/qa_model、自定义摘要提示词） | `profile()` / `update_translation()` / `get_parse()` / `add_history()` / `set_proxy()` / `get_summary_prompt()` |
+| `settings.py` | 本地配置（API Key 0600、解析选项、打开历史、更新代理、按服务的 model/base_url/qa_model、自定义摘要提示词） | `load()`（只读, 失败降级空配置）/ **`load_strict()`（写之前必须用它, 读不出来抛 `ConfigError`）** / `profile()` / `update_translation()` / `get_parse()` / `add_history()` / `set_proxy()` / `get_summary_prompt()` |
 | `paths.py` | 跨平台路径：缓存/配置/上传/白名单根目录、图标资源、安装位置 | `cache_dir()` `config_dir()` `uploads_dir()`；`asset_icon()`；`install_target()`（一键更新定位） |
 | `epub.py` | EPUB 原生解析（章节即页） | `inspect_epub` / `read_resource`；解压大小上限防 zip bomb；`_sanitize` 去脚本/事件/内联样式/外链图 |
 | `txt.py` | TXT 原生解析（编码检测、章节识别、按字符切块） | `inspect_txt` |
@@ -53,6 +53,7 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) L783 · `GET /api/epub-res/
 问答会话：`GET /api/qa/sessions?lib=` · `POST /api/qa/sessions`（新建/更新，返回 id）· `POST /api/qa/sessions/delete`
 文库：`GET /api/library` L425 · folders L430-451 · documents move/tags/remove L454-481 · `POST /api/library/open` L495 · `POST /api/library/progress` L484
 划线：`GET /api/words/{n}` L527 · `GET/POST /api/highlights` · `POST /api/highlights/color`(改色) · `POST /api/highlights/delete`
+> 问答会话保存在文档已被移出文库时返回 **404**（旧标签页仍会自动保存），不是 500。
 文内链接：`GET /api/links/{n}`(本页指向文档内其他位置的链接, 仅 PDF) L545
 设置：`GET/POST /api/settings`（model/qa_model/base_url/proxy 覆盖，models 候选列表）L684/L714 · `GET/POST /api/parse-settings`（论文模式选项）L761/L768
 版本更新：`GET /api/update/check`(含 `apply_block` 不可一键安装的原因) L1381 · `POST /api/update/download`(下载 + SHA-256 校验) L1482 · `POST /api/update/apply`(用户确认后: 暂存并启动安装器, 随后本进程退出) L1491
@@ -126,6 +127,11 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) L783 · `GET /api/epub-res/
 - **主题与画布底色**：主题变量的覆盖（`body.light` / `body.theme-paper` / `body.theme-green` / 自定义）全挂在 **body** 上，而 CSS 变量只向下继承 —— `html`（即 `:root`）永远只能取到深色默认值。因此**背景只能画在 body 上，绝不能给 `html` 加 `background: var(--bg)`**：那样过滚动（macOS 橡皮筋）露出的画布会是近黑色，浅色主题下表现为「滚轮下拉整窗黑屏」。html 不画背景时，body 的背景按规范传播到画布，始终跟随主题。另配 `overscroll-behavior`（html/body 用 `none`、`.pane` 用 `contain`）从源头掐掉滚动链外溢。
 - **导入查重**：三个入口（`/api/open`、`/api/upload`、`/api/open-url`）在解析前先算文件 **SHA-256**（`file_sha256()`，分块读，跑在 `to_thread` 里不阻塞事件循环），命中 `documents.sha256` 则返回 **409 + 已有记录**，前端弹窗给「打开已有的 / 仍然导入一份 / 取消」。`force=1` 跳过检查（用户已确认）。**同路径不算重复**（那是再次打开同一文件，不该打扰）；上传命中时会先删掉刚落盘的副本再返回，不留垃圾。只按内容哈希判定，字节不同就绝不报重复（零误报）；哈希为空（旧记录、读文件失败）一律不参与判重，`/api/library/open` 会顺带回填哈希让老记录逐步获得判重能力。
 - **顶栏布局**：控件分**三大块**（`header .blk`）：系统（文库/打开 · 跳到/目录/缩放 · 主题/设置/新版）、AI 翻译对照（页码/开始翻译 · 润色/导出 · 原文/译文栏/同步 · 译文字号）、AI 问答（`AI 问答`），`退出` 独占最右。块是带淡底色的圆角胶囊（一眼能分开三个功能区），块内再按成套控件包成 `header .grp`，**组内 `inline-flex` 不换行、换行以整组为单位**，组间用 `.grp + .grp::before` 画细竖线；窄窗口下（≤1320px）胶囊的底色/边框/内边距全部让位，只留组间竖线省出横向空间（否则三块各带 16px 内边距会把顶栏从单行 47px 挤成三行 89px）。窄窗口靠 `style.css` 末尾的媒体查询逐级让位（1520 缩字号滑块 → 1400 隐字号 → 1320 隐缩放 → 1100 隐同步与 label），把顶栏锁在单行 47px；让位的都是设置面板或快捷键另有入口的低频控件。**媒体查询必须放文件末尾**：同优先级下后出现的规则胜出，放前面会被后面的 `.fontctl`/`.zoomctl` 基础规则覆盖掉（踩过）。
+- **配置文件的读写不对称**：`load()` 读失败时降级为 `{}`（只取值的调用方不该因此崩）；但**所有「读-改-写」必须走 `load_strict()`** —— 否则 `config.json` 临时不可读（JSON 损坏、半写入、Windows 文件锁）时会基于空字典回写，把 keys / profiles / parse / history 整个覆盖掉。致命之处在于 `_register()` 每打开一次文档就写一次 `add_history()`，且外层 `except Exception: pass`，用户**打开一次文档就静默丢光密钥**。现在写入类操作一律抛 `ConfigError`（`server.py` 有统一 handler 转成可读 500），`save()` 覆盖前会把读不出来的旧文件留成 `config.json.corrupt`。
+- **TXT 编码判别**：不能只按顺序试解码。GB18030 的字节空间几乎覆盖 Big5，Big5 正文用 gb18030 解几乎总会"成功"，只是解出生僻字与私用区字符（实测 `第一章 風起雲湧` → `材彻 癬冻撮`），于是 `big5` 永远轮不到。`txt._decode` 改为对两个候选各打一次分（`_mojibake_score`：汉字中常用字比例 − 私用区/替换字符占比），取高者，平手时仍 gb18030 优先。
+- **图表框合并的前置过滤**：`paper._fig_boxes` 的越界/超面积过滤**必须排在 `_merge_boxes()` 之前**。两个原因：① 网格边长取所有框宽高的中位数，一个坐标极大的绘制框会被展开成上亿个网格单元，解析直接卡死（实测 ±1e7 的框 25s 跑不完）；② 整页背景框若先参与合并，会把页内真实图框吸进去，再被面积过滤整体丢弃，该页图表识别全部失效。`_merge_boxes` 另有 `_GRID_SPAN` 兜底，限制单框最多跨多少格。
+- **前端按文档累积的缓存**：`marksByDoc` / `wordsByDoc` / `navBack` 的 key 是运行时 uuid，关掉再打开同一文件也是新 id，旧 key 既不会命中也不会被覆盖。`closeTab()` 必须调 `dropDocCache(id)` 释放；`buildLeft()` 重建页面时 marks 和 words 要**一起**清（只清 words 会让旧划线按新页面尺寸错位）。
+- **问答落库的归属**：`qaPersist(session, lib)` 的 lib 随会话捕获（`session.lib`），**不能读全局 `INFO.lib`** —— 回答是流式的，期间切到别的文档的话，答案会被写进另一篇的文库条目下。同理 `saveCfg()` / `saveParse()` 必须带 `?doc=`：服务端缺省用 `STATE["doc"]`（最后打开的那篇），而切标签只改前端的 `INFO`、不通知服务端。
 - **文库白名单**：`library.db` 里的路径视为用户已授权；普通路径仍需在 roots 白名单内（`_safe_resolve`）。
 - **文库三种呈现**（术语以界面为准）：侧栏**列表**（`libView:"list"`，33px/行，默认，用于快速定位）/ 侧栏**详情**（`libView:"detail"`，154px 卡片，信息摊开）/ **书架**（`body.shelf`，封面网格铺满整窗，用于浏览和整理）。书架由 `setShelf()` 切换，只加一个 body class：`main`/`#qaPanel`/分割条让位，`#libView` 改为横向（文件夹标签在左列），`#libList` 变 grid（`auto-fill minmax(190px,1fr)`，实测 1024–1920 自适应 3–8 列，卡片宽稳定在 194–249px 不被压扁）；返回阅读即还原，侧栏那套规则一行没动。书架下点卡片会自动返回阅读区。注意 `syncLibControls()` 必须在 `loadLibrary()` **之前**调用 —— 后者是异步的，放其后会被旧状态覆盖。
   > 命名约定：界面上只出现「列表 / 详情 / 书架 / 返回阅读」。不要再用"紧凑/舒适/大屏"——前两者描述的是感受而非内容，"大屏"描述的是设备而非功能。列表与详情做成分段控件而非切换按钮，避免"按钮上写着紧凑，到底是当前状态还是点击后的结果"这种歧义。

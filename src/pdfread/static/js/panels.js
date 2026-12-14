@@ -87,16 +87,20 @@ function qaSessTitle(s, maxLen) {
 /* 新建会话并切到它; 返回新会话。
    本地 id 用递减负数, 首次保存后换成服务端返回的正 id */
 function qaNewSession() {
-  const s = { id: --qaSeq, hist: [] };
+  const s = { id: --qaSeq, hist: [], lib: (INFO && INFO.lib) || 0 };
   qaSessions.push(s);
   qaSid = s.id;
   qaHist = s.hist;
   return s;
 }
 
-/* 把当前会话写回服务端(节流: 回答结束/删除时才调, 不是每个字都存) */
-async function qaPersist(session) {
-  const lib = INFO && INFO.lib;
+/* 把当前会话写回服务端(节流: 回答结束/删除时才调, 不是每个字都存)。
+
+   lib 必须随会话一起传进来(session.lib / 调用方捕获), **不能读全局 INFO**:
+   回答是流式的, 期间用户可能切到别的文档, 那时 INFO.lib 已是另一篇,
+   答案就会被写进别人的文库条目下(实测会在另一文档的面板里冒出来)。 */
+async function qaPersist(session, lib) {
+  lib = lib || (session && session.lib);
   if (!lib || !session) return;
   try {
     const r = await libPost("/api/qa/sessions", {
@@ -124,7 +128,8 @@ async function qaLoadDoc() {
   if (lib) {
     try {
       const d = await (await fetch("/api/qa/sessions?lib=" + lib)).json();
-      qaSessions = (d.sessions || []).map((s) => ({ id: s.id, hist: s.hist || [] }));
+      qaSessions = (d.sessions || []).map(
+        (s) => ({ id: s.id, hist: s.hist || [], lib }));
     } catch (e) { /* 读不到就当没有历史 */ }
   }
   if (!qaSessions.length) qaNewSession();
@@ -488,9 +493,11 @@ function qaDelSession(id) {
       && !confirm(`关闭对话「${qaSessTitle(s)}」？\n该对话的问答记录会删除且不可恢复。`)) return;
   const i = qaSessions.indexOf(s);
   qaSessions.splice(i, 1);
-  // 已落库的会话要同步删掉, 否则刷新后又回来了
-  if (s.id > 0 && INFO && INFO.lib) {
-    libPost("/api/qa/sessions/delete", { lib: INFO.lib, id: s.id }).catch(() => {});
+  // 已落库的会话要同步删掉, 否则刷新后又回来了。
+  // lib 取会话自己的归属, 不读全局 INFO(同 qaPersist 的理由)
+  const delLib = s.lib || (INFO && INFO.lib);
+  if (s.id > 0 && delLib) {
+    libPost("/api/qa/sessions/delete", { lib: delLib, id: s.id }).catch(() => {});
   }
   if (!qaSessions.length) qaNewSession();
   else if (s.id === qaSid) {
@@ -587,6 +594,7 @@ async function qaSend() {
   const myHist = qaHist;
   const mySess = qaSessions;
   const myDoc = INFO.doc;
+  const myLib = INFO.lib || 0;   // 落库归属: 切文档后也要写回这一篇
   qaBusySid = qaSid;
   renderQaSessions();
   const live = () => curTab() === myTab && qaHist === myHist;
@@ -677,7 +685,7 @@ async function qaSend() {
     if (!answer) throw new Error("空回答");
     myHist.push({ role: "assistant", content: answer });
     // 一问一答完整了才落库: 不必每个字都写
-    qaPersist(mySess.find((x) => x.hist === myHist));
+    qaPersist(mySess.find((x) => x.hist === myHist), myLib);
   } catch (err) {
     usage = null;
     myHist.pop();   // 失败的问题不留在发起方的历史里
@@ -799,17 +807,19 @@ async function qaSummary() {
   const myTab = curTab();   // 同 qaSend: 捕获发起方, 防跨标签/跨会话污染
   const myHist = qaHist;
   const mySess = qaSessions;
+  const myLib = INFO.lib || 0;
+  const myDoc = INFO.doc;
   qaBusySid = qaSid;
   renderQaSessions();
   const live = () => curTab() === myTab && qaHist === myHist;
   try {
-    const r = await libPost("/api/summary", { doc: INFO.doc });
+    const r = await libPost("/api/summary", { doc: myDoc });
     if (!r.ok) throw new Error(await errText(r));
     const d = await r.json();
     if (live()) thinking.innerHTML = mdRender(d.answer);
     myHist.push({ role: "user", content: "生成速读摘要" },
                 { role: "assistant", content: d.answer });
-    qaPersist(mySess.find((x) => x.hist === myHist));
+    qaPersist(mySess.find((x) => x.hist === myHist), myLib);
   } catch (err) {
     if (live()) {
       thinking.textContent = "出错了：" + err;

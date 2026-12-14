@@ -66,3 +66,29 @@ def test_open_txt_end_to_end(client, tmp_path):
     # TXT 不支持划线词坐标
     r = client.get(f"/api/words/1?doc={doc['doc']}")
     assert r.status_code == 400
+
+
+def test_decode_prefers_big5_over_gb18030_for_traditional(tmp_path):
+    """回归: Big5 正文曾被 gb18030 "成功"解码成乱码(第一章 風起雲湧 -> 材彻 癬冻撮)。
+
+    GB18030 的字节空间几乎覆盖 Big5, 只按顺序试解码的话 big5 永远轮不到,
+    必须对候选打分。
+    """
+    from pdfread.txt import _decode
+
+    trad = ("台北的夜晚總是熱鬧非凡，街道上行人絡繹不絕。"
+            "他說：「明天我們一起去看電影吧。」她點了點頭，臉上露出淺淺的微笑。")
+    assert _decode(trad.encode("big5")) == trad
+
+    simp = ("北京的夜晚总是热闹非凡，街道上行人络绎不绝。"
+            "他说：“明天我们一起去看电影吧。”她点了点头，脸上露出浅浅的微笑。")
+    assert _decode(simp.encode("gb18030")) == simp
+
+    # GB18030 里的繁体字(big5 解不了)仍走 gb18030
+    gb_trad = "繁體字也能用 GB18030 編碼儲存，這種情況並不少見。"
+    assert _decode(gb_trad.encode("gb18030")) == gb_trad
+
+    assert _decode("UTF-8 文本".encode()) == "UTF-8 文本"
+    assert _decode("\ufeffBOM 文本".encode()) == "BOM 文本"
+    # 截断的 UTF-16 不再直接抛异常
+    assert isinstance(_decode("测试内容".encode("utf-16")[:-1]), str)

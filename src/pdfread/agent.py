@@ -68,6 +68,12 @@ def _check_repo(repo: str) -> str:
         repo = repo[:-4]
     if not _REPO_RE.match(repo):
         raise ToolError("repo 格式应为 owner/name, 例如 pytorch/pytorch")
+    # 字符类里含 '.', 所以 "../user"、"x/.." 这类单级穿越能通过上面的正则;
+    # repo 未经 quote 就拼进 /repos/{repo}, HTTP 客户端会把 /repos/../user
+    # 规范化成 /user, 跳出 L1 工具约定的 URL 前缀。
+    # 注意不能一律禁止开头的点: ".github" 是合法且常见的仓库名。
+    if ".." in repo:
+        raise ToolError("repo 非法")
     return repo
 
 

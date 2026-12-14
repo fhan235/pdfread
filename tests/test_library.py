@@ -721,3 +721,37 @@ def test_highlight_color_roundtrip_and_recolor(client, make_pdf):
                        json={"id": hid, "color": "red"}).status_code == 400
     assert client.post("/api/highlights/color",
                        json={"id": 99999, "color": "blue"}).status_code == 404
+
+
+def test_qa_save_after_document_removed_is_404(client, make_pdf):
+    """回归: 文档移出文库后旧标签页仍会自动保存, INSERT 撞外键抛
+    IntegrityError -> 500。应是可读的 404。"""
+    doc = opened(client, make_pdf("gone.pdf", "Will be removed."))
+    lib = doc["lib"]
+    r = client.post("/api/qa/sessions", json={
+        "lib": lib, "hist": [{"role": "user", "content": "在吗"}], "title": "t"})
+    assert r.status_code == 200
+    client.post("/api/library/documents/remove", json={"id": lib})
+
+    r = client.post("/api/qa/sessions", json={
+        "lib": lib, "hist": [{"role": "user", "content": "还在吗"}], "title": "t"})
+    assert r.status_code == 404 and "移除" in r.json()["detail"]
+    # 非整数入参也不该 500
+    assert client.post("/api/qa/sessions", json={
+        "lib": "x", "hist": []}).status_code == 400
+
+
+def test_thumb_caps_pixels_for_extreme_pages(tmp_path):
+    """回归: zoom 下限 0.05 会把超宽页面反向放大, 高瘦页面吃满 3.0 上限。"""
+    import pymupdf
+    from pdfread.pdfworker import _THUMB_MAX_PIXELS, render_thumb
+
+    for w, h in ((612, 792), (200000, 500), (50, 200000)):
+        path = tmp_path / f"p{w}x{h}.pdf"
+        d = pymupdf.open()
+        d.new_page(width=w, height=h)
+        d.save(str(path))
+        d.close()
+        pm = pymupdf.Pixmap(render_thumb(str(path)))
+        assert pm.width * pm.height <= _THUMB_MAX_PIXELS * 1.02
+        assert pm.width >= 1 and pm.height >= 1

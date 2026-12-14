@@ -261,3 +261,17 @@ def test_github_tools_bypass_confirm_entirely():
     """结构化工具不走授权, 免询问与否都不该影响它们。"""
     for name in ("github_list_tree", "github_read_file", "github_search_code"):
         assert name not in agent.NEEDS_CONFIRM
+
+
+def test_repo_rejects_single_level_traversal():
+    """回归: 字符类含 '.', 故 "../user"、"x/.." 能通过正则。
+
+    repo 未经 quote 就拼进 /repos/{repo}, 客户端会把 /repos/../user
+    规范化成 /user, 跳出 L1 工具约定的 URL 前缀。
+    """
+    for bad in ("../user", "x/..", "..", "a/../b", "../../etc/passwd"):
+        with pytest.raises(agent.ToolError):
+            agent._check_repo(bad)
+    # 合法仓库名不能误伤: ".github" 是常见的真实仓库
+    assert agent._check_repo("pytorch/pytorch") == "pytorch/pytorch"
+    assert agent._check_repo("fhan235/.github") == "fhan235/.github"

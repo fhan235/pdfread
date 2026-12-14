@@ -420,6 +420,13 @@ class Library:
         payload = json.dumps(hist, ensure_ascii=False)
         now = time.time()
         with self._lock:
+            # 文档可能已被移出文库(其会话随外键级联删掉), 而旧标签页还在
+            # 自动保存。不先检查的话 UPDATE 命中 0 行后会落到 INSERT,
+            # 撞上外键约束抛 IntegrityError -> 接口 500。
+            if not self._conn.execute(
+                    "SELECT 1 FROM documents WHERE id = ?", (doc_id,)
+            ).fetchone():
+                raise ValueError("文档不在文库中(可能已被移除)")
             if session_id:
                 cur = self._conn.execute(
                     "UPDATE qa_sessions SET hist = ?, title = ?, updated = ?"

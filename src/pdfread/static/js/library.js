@@ -461,7 +461,10 @@ function editTagsInline(btn) {
   const id = +btn.dataset.tags;
   const d = LIB.documents.find((x) => x.id === id);
   if (!d) return;
-  const row = btn.closest(".tagsrow");
+  // 列表行没有 .tagsrow(标签直接平铺在行里), 退回整行容器;
+  // 两种行都能装下输入框, 提交后 loadLibrary() 会整体重渲染
+  const row = btn.closest(".tagsrow") || btn.closest(".doc");
+  if (!row) return;
   row.innerHTML = `<input class="tagedit" value="${esc(d.tags.join(", "))}"`
     + ` placeholder="逗号分隔多个标签，回车保存" />`;
   const inp = row.querySelector("input");

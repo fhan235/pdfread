@@ -339,20 +339,29 @@ async function saveCfg() {
   if (k) body.key = k;
   $("#cfgHint").textContent = "保存中…";
   $("#cfgHint").className = "hint";
+  // 必须带 doc: 服务端缺省用 STATE["doc"](最后打开的那篇), 而切标签只改前端
+  // 的 INFO, 不通知服务端 —— 不带就会拿回别的文档的 info 覆盖当前标签
+  const myDoc = (INFO && INFO.doc) || "";
+  const myTab = curTab();
   try {
-    const r = await fetch("/api/settings", {
+    const r = await fetch("/api/settings" + (myDoc ? "?doc=" + encodeURIComponent(myDoc) : ""), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!r.ok) throw new Error(await errText(r));
-    INFO = await r.json();
+    const d = await r.json();
+    // 期间切了标签就只更新归属标签的快照, 不碰当前视图
+    if (!myDoc || d.doc === myDoc) {
+      if (curTab() === myTab) INFO = d;
+      if (myTab) myTab.info = d;
+    }
     $("#cfgKey").value = "";
     CFG = await (await fetch("/api/settings")).json();
     syncCfgHint();
     $("#cfgHint").textContent = "已保存";
     $("#cfgHint").className = "hint ok";
-    if (INFO.loaded) refreshMeta();
+    if (INFO && INFO.loaded) refreshMeta();
     setTimeout(() => $("#cfg").classList.remove("on"), 600);
   } catch (e) {
     $("#cfgHint").textContent = "保存失败：" + e;
@@ -463,8 +472,12 @@ async function loadParse() {
 async function saveParse(patch) {
   $("#pmHint").textContent = "应用中…";
   $("#pmHint").className = "hint";
+  const myDoc = (INFO && INFO.doc) || "";
+  const myTab = curTab();
   try {
-    const r = await fetch("/api/parse-settings", {
+    // 同 saveCfg: 不带 doc 会落到服务端"当前文档"(最后打开的那篇)
+    const r = await fetch("/api/parse-settings"
+                          + (myDoc ? "?doc=" + encodeURIComponent(myDoc) : ""), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -480,17 +493,35 @@ async function saveParse(patch) {
     b.textContent = d.applied_paper_mode ? "当前已生效" : "当前未生效";
     b.className = "badge" + (d.applied_paper_mode ? " on" : "");
 
-    if (d.info && d.info.loaded) {
-      INFO = d.info;
-      refreshMeta();
-      // 结构变化时清空已有译文, 避免与新解析结果错位
-      if (d.reloaded) {
-        if (es) { es.close(); es = null; }
-        running = false;
-        $("#btnRun").textContent = "开始翻译";
-        right.innerHTML =
-          `<div class="empty">解析已更新，请重新点击 <b>开始翻译</b></div>`;
-        buildLeft();
+    // 解析结果只允许写回发起时那个标签; 期间切走了就不动当前视图
+    const mine = !myDoc || d.info?.doc === myDoc;
+    if (d.info && d.info.loaded && mine) {
+      if (myTab) myTab.info = d.info;
+      if (curTab() === myTab) {
+        INFO = d.info;
+        refreshMeta();
+        // 结构变化时清空已有译文, 避免与新解析结果错位
+        if (d.reloaded) {
+          if (es) { es.close(); es = null; }
+          // 润色流也得停: 否则它会继续往"解析已更新"的右栏里插页面,
+          // 而且按钮一直停在"停止润色"
+          if (esP) { esP.close(); esP = null; }
+          running = false;
+          polishing = false;
+          // 旧润色结果对应的是旧解析, 留着会和新页面错位
+          if (myTab) {
+            myTab.running = false;
+            myTab.view = "pages";
+            myTab.polishedHTML = null;
+          }
+          $("#btnRun").textContent = "开始翻译";
+          $("#btnPolish").textContent = "润色";
+          right.classList.remove("polish-mode");
+          right.innerHTML =
+            `<div class="empty">解析已更新，请重新点击 <b>开始翻译</b></div>`;
+          buildLeft();
+          renderTabs();
+        }
       }
     }
     $("#pmHint").textContent = d.reloaded ? "已重新解析文档" : "已保存";

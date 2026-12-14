@@ -178,6 +178,20 @@ def fetch_document(
     is_pdf = False
     final_url = url
 
+    # fd 恰好关闭一次: 本函数跑在 asyncio.to_thread 的工作线程里, 重复
+    # os.close() 可能关掉同编号但已被**其他线程**复用的描述符(表现为别的
+    # 请求随机失败)。EBADF 被 except 吞掉只是看起来没事。
+    fd_open = True
+
+    def close_fd() -> None:
+        nonlocal fd_open
+        if fd_open:
+            fd_open = False
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     try:
         with httpx.Client(timeout=_TIMEOUT) as client:
             resp = _open_stream(client, url)
@@ -203,6 +217,7 @@ def fetch_document(
                         total = int(cl) if cl else None
                     except ValueError:
                         total = None
+                    fd_open = False   # fdopen 接管 fd, 退出 with 即关闭
                     with os.fdopen(fd, "wb") as fh:
                         fh.write(sniff)
                         size = len(sniff)
@@ -219,7 +234,7 @@ def fetch_document(
                 resp.close()
 
         if not is_pdf:
-            os.close(fd)
+            close_fd()
             tmp.unlink(missing_ok=True)
             if progress:
                 progress("convert", 0, None)
@@ -239,9 +254,6 @@ def fetch_document(
         return final, _suggest_name(final_url)
 
     except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        close_fd()
         tmp.unlink(missing_ok=True)
         raise

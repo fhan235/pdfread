@@ -54,3 +54,24 @@ def test_legacy_config_migrates_before_cache_cleanup(tmp_path, monkeypatch):
     assert settings.config_path().exists()
     legacy.unlink()
     assert settings.get_provider() == "ollama"
+
+
+# ---------- 图表框合并的健壮性 ----------
+
+def test_merge_boxes_survives_oversized_rect():
+    """回归: 一个坐标极大的绘制框会把空间网格撑成上亿单元, 解析直接卡死。
+
+    网格边长要受最大框跨度约束, 越界框也应在合并之前就被剔除。
+    """
+    import time
+    from pdfread.paper import _merge_boxes
+
+    start = time.time()
+    out = _merge_boxes([[0, 0, 30, 30], [40, 40, 70, 70], [80, 80, 110, 110],
+                        [-1e7, -1e7, 1e7, 1e7]])
+    assert time.time() - start < 5, "网格展开又退化了"
+    assert out, "不应把所有框都丢掉"
+
+    # 正常输入的合并结果不受影响: 重叠的并成一个, 不相交的保留
+    assert _merge_boxes([[0, 0, 30, 30], [10, 10, 35, 35], [200, 200, 260, 260]]) \
+        == [[0, 0, 35, 35], [200, 200, 260, 260]]

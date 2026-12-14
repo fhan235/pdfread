@@ -458,3 +458,74 @@ test('ctrl+wheel zoom keeps the reading position without scrolling', () => {
   assert.equal(run('prefs.zoom'), 1.2);
   assert.equal(prevented, 2);
 });
+
+test('tag editing works in the default list view', () => {
+  // 回归: 列表行没有 .tagsrow(只有详情/书架有), closest(".tagsrow") 返回
+  // null, 紧接着赋值 innerHTML 直接抛 TypeError —— 默认视图下标签编辑全废。
+  const { run } = setup();
+  run(`LIB = {folders:[], tags:[], documents:[
+    {id:7,path:"/a",name:"a.pdf",title:"甲",folder_id:null,added:1,
+     last_opened:1,highlights:0,tags:["综述","图像"],progress:0,pages:9,exists:true}
+  ]}`);
+  // 模拟列表行里的「标签」按钮: 没有 .tagsrow 祖先, 只有 .doc
+  run(`fakeRow = { innerHTML: "", querySelector: () => ({ focus(){}, value:"",
+         addEventListener(){} }) };
+       fakeBtn = { dataset: { tags: "7" },
+         closest: (sel) => (sel === ".doc" ? fakeRow : null) };
+       editTagsInline(fakeBtn)`);
+  assert.match(run('fakeRow.innerHTML'), /class="tagedit"/);
+  assert.match(run('fakeRow.innerHTML'), /综述, 图像/);
+
+  // 找不到任何容器时安静退出, 不抛异常
+  run(`editTagsInline({ dataset:{tags:"7"}, closest: () => null })`);
+});
+
+test('recoverLib unlocks itself when the request fails', async () => {
+  // 回归: try 内的早期 return 跳过 libRecovering 复位, 一次失败后
+  // 本次会话内划线功能再也无法自愈。
+  const { run } = setup();
+  run('INFO = {doc:"d1", lib:0, fmt:"pdf"}');
+  run('fetch = async () => ({ ok:false, status:500, text: async () => "boom" })');
+  await run('recoverLib()');
+  assert.equal(run('libRecovering'), false);
+
+  // 第二次仍能真正发出请求(不再被旧的锁挡住)
+  run('calls = 0; fetch = async () => { calls++; return { ok:false, status:500,'
+    + ' text: async () => "boom" }; }');
+  await run('recoverLib()');
+  assert.equal(run('calls'), 1);
+  assert.equal(run('libRecovering'), false);
+});
+
+test('closing a tab releases that document caches', () => {
+  // 回归: 文档 id 是 uuid, 关掉再打开同一文件也是新 id, 旧 key 永不命中
+  // 也不会被覆盖 —— 不显式释放就随开关次数单调增长。
+  const { run } = setup();
+  run(`marksByDoc["d1"] = {1:[{id:1,rects:[],color:"yellow"}]};
+       wordsByDoc["d1"] = {1:[[0,0,1,1,"w",0,0]]};
+       navBack["d1"] = [{left:1,right:2}];
+       marksByDoc["d2"] = {}; wordsByDoc["d2"] = {};`);
+  run('dropDocCache("d1")');
+  assert.equal(run('JSON.stringify(Object.keys(marksByDoc))'), '["d2"]');
+  assert.equal(run('JSON.stringify(Object.keys(wordsByDoc))'), '["d2"]');
+  assert.equal(run('JSON.stringify(Object.keys(navBack))'), '[]');
+  run('dropDocCache("")');   // 空 id 不误删
+  assert.equal(run('JSON.stringify(Object.keys(marksByDoc))'), '["d2"]');
+});
+
+test('qa sessions carry their own library id', () => {
+  // 回归: qaPersist 读全局 INFO.lib, 流式回答期间切换文档会把答案
+  // 写进另一篇文档的文库条目下。
+  const { run } = setup();
+  run('INFO = {doc:"d1", lib:11}; qaSessions = []; qaSeq = 0; qaNewSession()');
+  assert.equal(run('qaSessions[0].lib'), 11);
+
+  // 切到另一篇文档后, 用捕获的 lib 落库, 而不是当前的 INFO.lib
+  // (libPost 是 const, 这里换掉它底层的 fetch)
+  run(`sent = []; fetch = async (url, opt) => {
+         sent.push([url, JSON.parse(opt.body).lib]);
+         return { ok:true, json: async () => ({ id: 5 }) }; };
+       mySess = qaSessions[0]; INFO = {doc:"d2", lib:22};
+       qaPersist(mySess, 11)`);
+  assert.equal(run('JSON.stringify(sent)'), '[["/api/qa/sessions",11]]');
+});
