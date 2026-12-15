@@ -207,6 +207,12 @@ def _register(path: Path, data: dict, name: str | None = None,
                 str(path), current["name"], data.get("title") or "",
                 pages=len(data["pages"]), sha256=sha)
             current["progress"] = STATE["library"].get_progress(current["lib"])
+            # 显示标题与 PDF 元数据标题分开存: 用户重命名过就用他起的名字,
+            # 清空重命名时才能回退到元数据标题
+            current["meta_title"] = data.get("title") or ""
+            override = STATE["library"].title_override(current["lib"])
+            if override:
+                current["title"] = override
     except Exception:
         pass  # 文库登记失败不影响阅读
     STATE["docs"][current["id"]] = current
@@ -529,10 +535,26 @@ def library_rename_doc(payload: dict) -> dict:
     if title is not None and not isinstance(title, str):
         raise HTTPException(400, "title 必须是字符串")
     try:
-        _library().rename_document(int(payload.get("id", 0)), title)
+        lib_id = int(payload.get("id", 0))
+        _library().rename_document(lib_id, title)
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from None
-    return {"ok": True}
+    # 已打开的文档(标签页)显示的是内存里的 title, 得一并更新, 否则标签栏
+    # 和标题栏仍是旧名字。清空时回退到 PDF 元数据标题。
+    title = (title or "").strip()[:200]
+    updated: dict[str, str] = {}
+    for d in STATE["docs"].values():
+        if d.get("lib") == lib_id:
+            d["title"] = title or d.get("meta_title", "")
+            updated[d["id"]] = d["title"]
+            if not title and d["title"]:
+                # 解锁后文库里的标题也恢复成元数据标题(否则要等下次打开)
+                try:
+                    _library().upsert_document(
+                        str(d["path"]), d["name"], d["title"])
+                except Exception:
+                    pass
+    return {"ok": True, "docs": updated}
 
 
 @app.post("/api/library/documents/tags")

@@ -227,6 +227,18 @@ class Library:
             ).fetchone()
         return int(row[0]) if row else 0
 
+    def title_override(self, doc_id: int) -> str | None:
+        """用户重命名过(已锁定)的标题; 没有则 None。
+
+        打开文档时服务端内存里的 title 来自 PDF 元数据, 必须用它覆盖,
+        否则标签栏/标题栏永远显示元数据标题, 重命名只在文库列表里生效。
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT title, title_locked FROM documents WHERE id = ?",
+                (doc_id,)).fetchone()
+        return row[0] if row and row[1] and row[0] else None
+
     def document_path(self, doc_id: int) -> tuple[str, str] | None:
         with self._lock:
             row = self._conn.execute(

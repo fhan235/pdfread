@@ -774,13 +774,42 @@ def test_rename_document(client, make_pdf):
     docs = client.get("/api/library").json()["documents"]
     assert docs[0]["title"] == "我的论文"
 
-    # 清空则解锁: 再次打开恢复用元数据标题(即空, 该合成 PDF 无元数据标题)
+    # 清空则解锁, 并立即恢复元数据标题(make_pdf 把标题设成文件名)
     client.post("/api/library/documents/rename", json={"id": lib, "title": ""})
     docs = client.get("/api/library").json()["documents"]
-    assert docs[0]["title"] == ""
+    assert docs[0]["title"] == "rn.pdf"
 
     # 不存在的文档 400, 非法类型 400
     assert client.post("/api/library/documents/rename",
                        json={"id": 99999, "title": "x"}).status_code == 400
     assert client.post("/api/library/documents/rename",
                        json={"id": lib, "title": 42}).status_code == 400
+
+
+def test_rename_updates_open_tabs_and_survives_reopen(client, make_pdf):
+    """回归: 重命名只改了文库库表, 标签栏/标题栏取的是内存里的 PDF 元数据标题,
+    所以已打开的标签依旧显示旧名, 连重新打开也会退回元数据标题。"""
+    doc = opened(client, make_pdf("meta.pdf", "Title sync."))
+    did, lib = doc["doc"], doc["lib"]
+    assert doc["title"] == "meta.pdf"            # 元数据标题
+
+    r = client.post("/api/library/documents/rename",
+                    json={"id": lib, "title": "我的名字"})
+    assert r.status_code == 200
+    # 响应里带上已打开文档的新标题, 前端据此刷新标签栏
+    assert r.json()["docs"] == {did: "我的名字"}
+    assert client.get("/api/info", params={"doc": did}).json()["title"] == "我的名字"
+    assert {d["id"]: d["title"] for d in client.get("/api/docs").json()["docs"]} \
+        == {did: "我的名字"}
+
+    # 已打开的文档再从文库激活: 标题仍是自定义名
+    assert client.post("/api/library/open", json={"id": lib}).json()["title"] == "我的名字"
+    # 关闭后重新解析打开: 被锁定的自定义名覆盖元数据标题
+    client.post("/api/docs/close", json={"id": did})
+    assert client.post("/api/library/open", json={"id": lib}).json()["title"] == "我的名字"
+
+    # 清空 -> 立即回退到元数据标题(库里的也恢复, 不用等下次打开)
+    r = client.post("/api/library/documents/rename", json={"id": lib, "title": ""})
+    [(new_id, shown)] = r.json()["docs"].items()
+    assert shown == "meta.pdf"
+    assert client.get("/api/library").json()["documents"][0]["title"] == "meta.pdf"

@@ -462,6 +462,21 @@ $("#libList").addEventListener("change", async (e) => {
   loadLibrary();
 });
 
+/* 重命名后把新标题同步给已打开的标签与标题栏。
+   docs: { 运行时文档 id: 生效标题 }, 由服务端按文库 id 找出所有已打开的文档。
+   标签名/标题栏取自各自保存的 info, 只改文库列表是不会变的。 */
+function applyDocTitles(docs) {
+  for (const [docId, title] of Object.entries(docs || {})) {
+    const t = tabs.find((x) => x.id === docId);
+    if (t && t.info) t.info.title = title;
+    if (INFO && INFO.doc === docId) {
+      INFO.title = title;
+      $("#docTitle").textContent = title || INFO.name;
+    }
+  }
+  renderTabs();
+}
+
 /* 文档重命名: 把标题换成输入框, 回车/失焦保存, Esc 取消。
    行内编辑(与文件夹重命名同一套交互), 不弹窗。
    只改文库显示名, 不动磁盘文件; 清空则下次打开恢复用元数据标题。 */
@@ -490,6 +505,7 @@ function renameDocInline(btn) {
       try {
         const r = await libPost("/api/library/documents/rename", { id, title });
         if (!r.ok) throw new Error(await errText(r));
+        applyDocTitles((await r.json()).docs);
       } catch (err) {
         $("#runStatus").textContent = "重命名失败：" + err;
       }

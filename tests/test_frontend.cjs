@@ -580,3 +580,28 @@ test('rename inline replaces the title with an input and commits', async () => {
   assert.equal(run('JSON.stringify(sent[0])'),
     '["/api/library/documents/rename",{"id":3,"title":"新标题"}]');
 });
+
+test('renaming a document refreshes its open tab and the title bar', () => {
+  // 回归: 标签名与标题栏取自各自保存的 info, 只改文库列表它们不会变
+  const { element, run } = setup();
+  run(`tabs = [{id:"d1",info:{doc:"d1",lib:3,name:"a.pdf",title:"旧名"}},
+               {id:"d2",info:{doc:"d2",lib:4,name:"b.pdf",title:"别的"}}];
+       activeTab = "d1"; INFO = tabs[0].info; renderTabs()`);
+  assert.match(element('#tabbar').innerHTML, /旧名/);
+
+  run('applyDocTitles({ d1: "新名字" })');
+  assert.match(element('#tabbar').innerHTML, /新名字/);
+  assert.doesNotMatch(element('#tabbar').innerHTML, /旧名/);
+  assert.match(element('#tabbar').innerHTML, /别的/);       // 其他标签不受影响
+  assert.equal(element('#docTitle').textContent, '新名字');
+  assert.equal(run('INFO.title'), '新名字');
+
+  // 清空后回退到文件名显示
+  run('applyDocTitles({ d1: "" })');
+  assert.equal(element('#docTitle').textContent, 'a.pdf');
+
+  // 不是当前标签的文档: 只改标签, 不动标题栏
+  run('applyDocTitles({ d2: "改了" })');
+  assert.match(element('#tabbar').innerHTML, /改了/);
+  assert.equal(element('#docTitle').textContent, 'a.pdf');
+});
