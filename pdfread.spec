@@ -130,8 +130,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "pdfread",
             "CFBundleDisplayName": "PDF 对照阅读器",
-            "CFBundleShortVersionString": "1.4.6",
-            "CFBundleVersion": "1.4.6",
+            "CFBundleShortVersionString": "1.4.7",
+            "CFBundleVersion": "1.4.7",
             "NSHighResolutionCapable": True,
             # 后台服务型应用, 不在 Dock 常驻图标可改为 True
             "LSBackgroundOnly": False,
