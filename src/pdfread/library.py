@@ -81,7 +81,10 @@ class Library:
                         # 内容哈希用于查重; 允许为空(旧记录与哈希失败的情况),
                         # 不加 UNIQUE —— 用户可以主动选择"仍然导入一份"
                         "ALTER TABLE documents ADD COLUMN"
-                        " sha256 TEXT NOT NULL DEFAULT ''"):
+                        " sha256 TEXT NOT NULL DEFAULT ''",
+                        # 用户重命名过的标题不再被再次打开时的元数据覆盖
+                        "ALTER TABLE documents ADD COLUMN"
+                        " title_locked INTEGER NOT NULL DEFAULT 0"):
                 try:
                     self._conn.execute(ddl)
                 except sqlite3.OperationalError:
@@ -137,6 +140,22 @@ class Library:
 
     # ---------- 文档 ----------
 
+    def rename_document(self, doc_id: int, title: str) -> None:
+        """改文库条目的显示标题(不动磁盘文件)。
+
+        重命名后标题锁定: 之后再次打开该文档时, PDF 元数据里的标题不再覆盖
+        用户起的名字。清空(传空串)则解除锁定, 下次打开恢复用元数据标题。
+        """
+        title = (title or "").strip()[:200]
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE documents SET title = ?, title_locked = ?"
+                " WHERE id = ?",
+                (title, 1 if title else 0, doc_id))
+            if not cur.rowcount:
+                raise ValueError("文档不在文库中")
+            self._conn.commit()
+
     def upsert_document(self, path: str, name: str, title: str = "",
                         pages: int = 0, sha256: str = "") -> int:
         """按绝对路径登记文档, 重复打开只刷新时间; 返回文库文档 id。"""
@@ -149,7 +168,9 @@ class Library:
                 doc_id = row[0]
                 self._conn.execute(
                     "UPDATE documents SET last_opened = ?,"
-                    " name = ?, title = CASE WHEN ? != '' THEN ? ELSE title END,"
+                    " name = ?,"
+                    " title = CASE WHEN ? != '' AND title_locked = 0"
+                    "              THEN ? ELSE title END,"
                     " pages = CASE WHEN ? > 0 THEN ? ELSE pages END,"
                     " sha256 = CASE WHEN ? != '' THEN ? ELSE sha256 END"
                     " WHERE id = ?",

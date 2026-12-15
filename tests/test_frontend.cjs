@@ -529,3 +529,54 @@ test('qa sessions carry their own library id', () => {
        qaPersist(mySess, 11)`);
   assert.equal(run('JSON.stringify(sent)'), '[["/api/qa/sessions",11]]');
 });
+
+test('library rows offer rename in all three views', () => {
+  const { element, run } = setup();
+  run(`LIB = {folders:[], tags:[], documents:[
+    {id:3,path:"/a",name:"a.pdf",title:"",folder_id:null,added:1,
+     last_opened:1,highlights:0,tags:[],progress:0,pages:9,exists:true}
+  ]}`);
+  for (const v of ["list", "detail", "shelf"]) {
+    run(`prefs.libView = "${v === "shelf" ? "list" : v}";`);
+    if (v === "shelf") run('document.body.classList.add("shelf")');
+    else run('document.body.classList.remove("shelf")');
+    run('renderLibrary()');
+    const html = element('#libList').innerHTML;
+    assert.match(html, new RegExp(`data-rename="3"`), `${v} 视图缺重命名入口`);
+  }
+  run('document.body.classList.remove("shelf")');
+});
+
+test('rename inline replaces the title with an input and commits', async () => {
+  const { run } = setup();
+  run(`LIB = {folders:[], tags:[], documents:[
+    {id:3,path:"/a",name:"a.pdf",title:"旧名字",folder_id:null,added:1,
+     last_opened:1,highlights:0,tags:[],progress:0,pages:9,exists:true}
+  ]}`);
+  // DOM 桩没有 replaceWith/focus/select, 在这里补齐最小实现
+  run(`made = null;
+       document.createElement = () => (made = {
+         className:"", value:"", placeholder:"", focus(){}, select(){},
+         onclick:null, onblur:null, onkeydown:null,
+       });
+       titleEl = { replaceWith(n) { this.replaced = n; } };
+       sent = [];
+       fetch = async (url, opt) => {
+         if (url === "/api/library") return { ok:true,
+           json: async () => LIB };
+         sent.push([url, JSON.parse(opt.body)]);
+         return { ok:true, json: async () => ({}) };
+       };
+       btn = { dataset:{ rename:"3" },
+               closest: () => ({ querySelector: (sel) =>
+                 sel === ".t" ? titleEl : null,
+                 querySelectorAll: () => [],
+               }) };
+       renameDocInline(btn)`);
+  assert.equal(run('titleEl.replaced === made'), true);
+  assert.equal(run('made.value'), '旧名字');
+  run('made.value = "新标题"');
+  await run('made.onblur()');
+  assert.equal(run('JSON.stringify(sent[0])'),
+    '["/api/library/documents/rename",{"id":3,"title":"新标题"}]');
+});

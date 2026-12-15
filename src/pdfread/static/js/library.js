@@ -86,6 +86,7 @@ function docRow(d) {
       + `<button class="tagbtn" data-tags="${d.id}" title="编辑标签">＋</button>`
       + `</div></div>`
       + `<div class="pick">${box}</div>`
+      + `<button class="rm ghost" data-rename="${d.id}" title="重命名标题">✎</button>`
       + `<button class="rm ghost" data-rm="${d.id}" title="从库中移除">×</button>`
       + `</div>`;
   }
@@ -104,6 +105,7 @@ function docRow(d) {
       + `<span class="dt">${esc(date)}</span>`
       + (d.exists ? "" : `<span class="warn2" title="文件已不在原位置">!</span>`)
       + `<span class="rowops">`
+      + `<button class="ghost" data-rename="${d.id}" title="重命名标题">改名</button>`
       + `<button class="tagbtn" data-tags="${d.id}" title="编辑标签">标签</button>`
       + `<button class="ghost" data-rm="${d.id}" title="从库中移除(不删磁盘文件)">移除</button>`
       + `</span></div>`;
@@ -123,6 +125,7 @@ function docRow(d) {
     + `<button class="tagbtn" data-tags="${d.id}" title="编辑标签">＋标签</button></div>`
     + `<div class="ops"><button data-open="${d.id}"${d.exists ? "" : " disabled"}>打开</button>`
     + `<select data-move="${d.id}" title="移动到文件夹">${opts}</select>`
+    + `<button class="ghost" data-rename="${d.id}" title="重命名标题">改名</button>`
     + `<button class="ghost" data-rm="${d.id}" title="从库中移除(不删磁盘文件)">移除</button>`
     + `</div></div>`;
 }
@@ -375,6 +378,8 @@ $("#libList").addEventListener("click", async (e) => {
     renderLibBulk(LIB.documents.length);
     return;
   }
+  const rn = e.target.closest("[data-rename]");
+  if (rn) { renameDocInline(rn); return; }
   const tagBtn = e.target.closest("[data-tags]");
   if (tagBtn) { editTagsInline(tagBtn); return; }
   const rm = e.target.closest("[data-rm]");
@@ -456,6 +461,49 @@ $("#libList").addEventListener("change", async (e) => {
   });
   loadLibrary();
 });
+
+/* 文档重命名: 把标题换成输入框, 回车/失焦保存, Esc 取消。
+   行内编辑(与文件夹重命名同一套交互), 不弹窗。
+   只改文库显示名, 不动磁盘文件; 清空则下次打开恢复用元数据标题。 */
+function renameDocInline(btn) {
+  const id = +btn.dataset.rename;
+  const d = LIB.documents.find((x) => x.id === id);
+  const row = btn.closest(".doc, .card");
+  if (!d || !row || row.querySelector("input.tagedit")) return;
+  // 三种呈现(列表/详情/书架)的标题元素都是 .t
+  const t = row.querySelector(".t");
+  if (!t) return;
+  const old = d.title || d.name;
+  const inp = document.createElement("input");
+  inp.className = "tagedit";
+  inp.value = old;
+  inp.placeholder = "留空则恢复文件名";
+  t.replaceWith(inp);
+  inp.focus();
+  inp.select();
+  let done = false;
+  const commit = async () => {
+    if (done) return;
+    done = true;
+    const title = inp.value.trim();
+    if (title !== old) {
+      try {
+        const r = await libPost("/api/library/documents/rename", { id, title });
+        if (!r.ok) throw new Error(await errText(r));
+      } catch (err) {
+        $("#runStatus").textContent = "重命名失败：" + err;
+      }
+    }
+    loadLibrary();
+  };
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter") inp.blur();
+    if (e.key === "Escape") { done = true; loadLibrary(); }
+  };
+  inp.onblur = commit;
+  // 标题本来带 data-open 会触发打开, 输入框要把点击留在原地
+  inp.onclick = (e) => e.stopPropagation();
+}
 
 function editTagsInline(btn) {
   const id = +btn.dataset.tags;

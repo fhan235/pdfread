@@ -522,6 +522,19 @@ def library_move_doc(payload: dict) -> dict:
     return {"ok": True}
 
 
+@app.post("/api/library/documents/rename")
+def library_rename_doc(payload: dict) -> dict:
+    """改文库条目的显示标题; 传空串则清除, 下次打开恢复用元数据标题。"""
+    title = payload.get("title")
+    if title is not None and not isinstance(title, str):
+        raise HTTPException(400, "title 必须是字符串")
+    try:
+        _library().rename_document(int(payload.get("id", 0)), title)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"ok": True}
+
+
 @app.post("/api/library/documents/tags")
 def library_set_tags(payload: dict) -> dict:
     tags = payload.get("tags")

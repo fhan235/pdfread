@@ -755,3 +755,32 @@ def test_thumb_caps_pixels_for_extreme_pages(tmp_path):
         pm = pymupdf.Pixmap(render_thumb(str(path)))
         assert pm.width * pm.height <= _THUMB_MAX_PIXELS * 1.02
         assert pm.width >= 1 and pm.height >= 1
+
+
+# ---------- 文库文档重命名 ----------
+
+def test_rename_document(client, make_pdf):
+    doc = opened(client, make_pdf("rn.pdf", "Rename me."))
+    lib = doc["lib"]
+
+    r = client.post("/api/library/documents/rename",
+                    json={"id": lib, "title": "我的论文"})
+    assert r.status_code == 200
+    docs = client.get("/api/library").json()["documents"]
+    assert docs[0]["title"] == "我的论文"
+
+    # 重命名后标题锁定: 再次打开同一文件, 元数据标题不覆盖
+    client.post("/api/library/open", json={"id": lib})
+    docs = client.get("/api/library").json()["documents"]
+    assert docs[0]["title"] == "我的论文"
+
+    # 清空则解锁: 再次打开恢复用元数据标题(即空, 该合成 PDF 无元数据标题)
+    client.post("/api/library/documents/rename", json={"id": lib, "title": ""})
+    docs = client.get("/api/library").json()["documents"]
+    assert docs[0]["title"] == ""
+
+    # 不存在的文档 400, 非法类型 400
+    assert client.post("/api/library/documents/rename",
+                       json={"id": 99999, "title": "x"}).status_code == 400
+    assert client.post("/api/library/documents/rename",
+                       json={"id": lib, "title": 42}).status_code == 400
