@@ -59,6 +59,16 @@ CREATE TABLE IF NOT EXISTS highlights (
     color TEXT NOT NULL DEFAULT 'yellow',
     created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS excerpts (
+    highlight INTEGER PRIMARY KEY REFERENCES highlights(id) ON DELETE CASCADE,
+    original TEXT NOT NULL, translation TEXT NOT NULL, note TEXT NOT NULL, explanation TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS glossary (
+    id INTEGER PRIMARY KEY,
+    document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,
+    source TEXT NOT NULL, target TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_glossary ON glossary(IFNULL(document_id,0),source);
 CREATE INDEX IF NOT EXISTS idx_hl_doc ON highlights(document_id, page);
 """
 
@@ -305,7 +315,7 @@ class Library:
     # ---------- 高亮 ----------
 
     def add_highlight(self, doc_id: int, page: int, rects: list,
-                      color: str = "yellow") -> dict:
+                      color: str = "yellow", original: str = "", translation: str = "") -> dict:
         if color not in VALID_COLORS:
             color = "yellow"
         if not isinstance(page, int) or page < 1:
@@ -336,9 +346,12 @@ class Library:
                 " VALUES (?, ?, ?, ?, ?)",
                 (doc_id, page, json.dumps(norm), color, time.time()),
             )
+            self._conn.execute("INSERT INTO excerpts VALUES(?,?,?,'','')",
+                               (cur.lastrowid, original, translation))
             self._conn.commit()
-            return {"id": cur.lastrowid, "page": page, "rects": norm,
-                    "color": color}
+            return {"id": cur.lastrowid, "page": page, "rects": norm, "color": color,
+                    "original": original, "translation": translation, "note": "",
+                    "explanation": "", "created": time.time()}
 
     def delete_highlight(self, highlight_id: int) -> None:
         with self._lock:
@@ -360,12 +373,35 @@ class Library:
     def list_highlights(self, doc_id: int) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, page, rects, color FROM highlights"
-                " WHERE document_id = ? ORDER BY page, id",
-                (doc_id,),
-            ).fetchall()
-        return [{"id": r[0], "page": r[1], "rects": json.loads(r[2]),
-                 "color": r[3]} for r in rows]
+                "SELECT h.id,page,rects,color,created,original,translation,note,explanation "
+                "FROM highlights h LEFT JOIN excerpts e ON e.highlight=h.id "
+                "WHERE h.document_id=? ORDER BY page,h.id", (doc_id,)).fetchall()
+        return [dict(id=r[0],page=r[1],rects=json.loads(r[2]),color=r[3],created=r[4],
+                     original=r[5] or "",translation=r[6] or "",note=r[7] or "",
+                     explanation=r[8] or "") for r in rows]
+
+    def save_note(self, doc_id, mark, original, translation, note, explanation):
+        with self._lock, self._conn:
+            if not self._conn.execute("SELECT 1 FROM highlights WHERE id=? AND document_id=?",
+                                      (mark,doc_id)).fetchone():
+                raise ValueError("划线已删除或不属于当前文档")
+            self._conn.execute("INSERT OR REPLACE INTO excerpts VALUES(?,?,?,?,?)",
+                               (mark,original,translation,note,explanation))
+
+    def terms(self, doc_id):
+        with self._lock:
+            rows=self._conn.execute("SELECT document_id,source,target FROM glossary "
+                    "WHERE document_id IS NULL OR document_id=? ORDER BY document_id,source",
+                    (doc_id,)).fetchall()
+        return [{"scope":"paper" if d else "global","source":s,"target":t} for d,s,t in rows]
+
+    def set_term(self, doc_id, source, target):
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM glossary WHERE document_id IS ? AND source=?",
+                               (doc_id,source))
+            if target:
+                self._conn.execute("INSERT INTO glossary(document_id,source,target) VALUES(?,?,?)",
+                                   (doc_id,source,target))
 
     # ---------- 汇总 ----------
 
@@ -423,7 +459,10 @@ class Library:
             content = m.get("content")
             if role not in ("user", "assistant") or not isinstance(content, str):
                 continue
-            out.append({"role": role, "content": content[:self.MAX_QA_CHARS]})
+            message={"role": role, "content": content[:self.MAX_QA_CHARS]}
+            if role=="assistant" and isinstance(m.get("refs"),list):
+                message["refs"]=[x for x in m["refs"][:100] if isinstance(x,str) and len(x)<60 and x in content]
+            out.append(message)
         return out[-self.MAX_QA_MESSAGES:]
 
     def list_qa_sessions(self, doc_id: int) -> list[dict]:

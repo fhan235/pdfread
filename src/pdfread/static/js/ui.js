@@ -33,7 +33,7 @@ $("#btnToc").onclick = () => {
 };
 right.addEventListener("click", (e) => {
   const p = e.target.closest(".para");
-  if (p) p.classList.toggle("show-src");
+  if (p && INFO?.fmt !== "pdf") p.classList.toggle("show-src");
 });
 
 /* ---------------- 文件选择 / 上传 ---------------- */
@@ -177,15 +177,11 @@ function handleDup(data, status, retry, restore) {
 }
 
 async function openFile(path, force) {
-  const serial = ++fileSerial, previous = right.innerHTML;
-  // 打开新文件前停掉当前翻译流并快照当前标签, 避免 busy 提示覆盖快照
-  if (es) { es.close(); es = null; }
-  if (esP) { esP.close(); esP = null; }
-  running = false; polishing = false;
+  const serial = ++fileSerial;
   snapshotTab();
   closePicker();
   setBusyProg("正在解析 " + path.split(/[/\\]/).pop() + " …", null);
-  const restore = () => { right.innerHTML = previous; };
+  const restore = () => { hideBusy(); };
   try {
     const r = await fetch("/api/open?path=" + encodeURIComponent(path)
       + (force ? "&force=1" : ""), { method: "POST" });
@@ -206,10 +202,7 @@ async function openFile(path, force) {
 function uploadFile(file, force) {
   if (!file || !/\.(pdf|epub|txt)$/i.test(file.name)) { setBusy("仅支持 PDF / EPUB / TXT 文件", true); return; }
   if (file.size > 200 * 1024 * 1024) { setBusy("文件过大（上限 200 MB）", true); return; }
-  const serial = ++fileSerial, previous = right.innerHTML;
-  if (es) { es.close(); es = null; }
-  if (esP) { esP.close(); esP = null; }
-  running = false; polishing = false;
+  const serial = ++fileSerial;
   snapshotTab();
   closePicker();
 
@@ -234,18 +227,16 @@ function uploadFile(file, force) {
     try { data = JSON.parse(xhr.responseText); } catch (e) {}
     // 查重命中: 重试时带 force, 服务端会跳过检查
     if (handleDup(data, xhr.status, () => uploadFile(file, true),
-                  () => { right.innerHTML = previous; })) return;
+                  () => { hideBusy(); })) return;
     if (xhr.status < 400) {
       await reload(data);
       return;
     }
-    right.innerHTML = previous;
     hideBusy();
     $("#runStatus").textContent = "上传失败：" + ((data && data.detail) || xhr.status);
   };
   xhr.onerror = () => {
     if (serial !== fileSerial) return;
-    right.innerHTML = previous;
     hideBusy();
     $("#runStatus").textContent = "上传失败：网络错误";
   };
@@ -271,7 +262,7 @@ function hideBusy() {
 
 function setBusy(msg, err) {
   showBusyOverlay(esc(msg), err);
-  right.innerHTML = `<div class="empty"${err ? ' style="color:#ff7a7a"' : ""}>${esc(msg)}</div>`;
+  if (!INFO?.loaded) right.innerHTML = `<div class="empty"${err ? ' style="color:#ff7a7a"' : ""}>${esc(msg)}</div>`;
 }
 
 /* 带进度的打开提示; pct 为 null 时显示不定态动画 */
@@ -283,7 +274,6 @@ function setBusyProg(msg, pct) {
     + `<div class="busymsg">${esc(msg)}</div>`
     + `<div class="busybar">${bar}</div></div>`;
   showBusyOverlay(html, false);
-  right.innerHTML = `<div class="empty">${html}</div>`;
 }
 
 const fmtMB = (b) => (b == null ? "" : (b / 1048576).toFixed(1) + " MB");
@@ -306,10 +296,7 @@ $("#pkUrl").addEventListener("keydown", (e) => {
 async function openUrl(force) {
   const inp = $("#pkUrl"), url = inp.value.trim();
   if (!url) return;
-  const serial = ++fileSerial, previous = right.innerHTML;
-  if (es) { es.close(); es = null; }
-  if (esP) { esP.close(); esP = null; }
-  running = false; polishing = false;
+  const serial = ++fileSerial;
   snapshotTab();
   closePicker();
 
@@ -342,13 +329,12 @@ async function openUrl(force) {
     if (serial !== fileSerial) return;
     // URL 重试时输入框还没清空, 可以原样再发一次
     if (handleDup(d, r.status, () => openUrl(true),
-                  () => { right.innerHTML = previous; })) return;
+                  () => { hideBusy(); })) return;
     if (!r.ok) throw new Error(d.detail || r.status);
     inp.value = "";
     await reload(d);
   } catch (e) {
     if (serial === fileSerial) {
-      right.innerHTML = previous;
       hideBusy();
       $("#runStatus").textContent = "打开失败：" + e;
     }

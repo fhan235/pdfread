@@ -1,0 +1,457 @@
+/* Reading toolbar and paper-specific tools. */
+[hidden] {
+  display: none !important;
+}
+header {
+  gap: 8px;
+  padding: 7px 14px;
+}
+header .ghost,
+header summary {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg);
+  padding: 6px 9px;
+  font-weight: 500;
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: 6px;
+  line-height: 1.35;
+}
+header summary {
+  list-style: none;
+}
+header summary::-webkit-details-marker {
+  display: none;
+}
+header summary:hover,
+header button.ghost:hover,
+header details[open] > summary {
+  background: var(--bg);
+  border-color: var(--line);
+}
+header details {
+  position: relative;
+}
+header .toolSet {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+header .toolSet + .toolSet {
+  border-left: 1px solid var(--line);
+  padding-left: 9px;
+}
+#btnCfg {
+  font-size: 18px;
+  padding: 2px 8px;
+}
+#jumpTo {
+  width: 82px;
+  padding: 5px 8px;
+}
+header .toolMenu,
+#codeTools .qaCode {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 236px;
+  display: grid;
+  padding: 6px;
+  gap: 3px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 36px #0002;
+}
+header details:not([open]) .toolMenu,
+#codeTools:not([open]) .qaCode {
+  display: none;
+}
+header .endMenu .toolMenu {
+  right: 0;
+  left: auto;
+  width: 170px;
+}
+header .toolMenu button {
+  background: transparent;
+  text-align: left;
+  color: var(--fg);
+  padding: 8px;
+}
+header .toolMenu button:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+header .toolMenu .fontctl,
+header .toolMenu .zoomctl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+}
+header .toolMenu .fontctl input {
+  width: 85px;
+}
+header .toolMenu #btnSync {
+  display: block;
+}
+.rangeRow,
+.flexRow,
+.qaScopeRow,
+#findBar,
+.termRow,
+.termForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rangeRow {
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding: 6px 3px;
+}
+.rangeRow input {
+  width: 52px;
+  padding: 5px;
+}
+#btnRun {
+  border-radius: 6px 0 0 6px;
+  padding: 7px 13px;
+}
+header .transActions {
+  gap: 1px;
+}
+#runMenu summary {
+  background: var(--accent);
+  color: white;
+  border-radius: 0 6px 6px 0;
+}
+#runMenu .toolMenu {
+  left: -48px;
+}
+#docbar {
+  font-size: 12px;
+  padding: 3px 16px;
+}
+#tabbar.on {
+  padding-top: 3px;
+}
+#tabbar.on:has(.tab:only-of-type) {
+  display: none;
+}
+body:has(#tabbar .tab + .tab) #docTitle {
+  display: none;
+}
+#codeTools:has(#qaAgent:checked) summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+#codeTools:has(#qaAgent:checked) summary::after {
+  content: " · 联网";
+}
+#codeTools:has(#qaAgent:checked):has(#qaAuto:checked) summary::after {
+  content: " · 联网免询问";
+}
+.qatools {
+  flex-wrap: wrap;
+}
+#left,
+#right {
+  overflow-anchor: none;
+}
+#runStatus:not(:empty) {
+  font-size: 12px;
+  line-height: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.readerStart {
+  padding: 12vh 18px;
+  text-align: center;
+  line-height: 1.9;
+  color: var(--dim);
+}
+.readerStart h3 {
+  font-size: 18px;
+  color: var(--fg);
+  font-weight: 550;
+  margin: 0;
+}
+.readerStart button {
+  margin: 4px;
+}
+#right .skeleton:not(.loading)::after {
+  display: none;
+}
+#right .pg:last-of-type {
+  min-height: 90%;
+}
+#left .pg:last-of-type {
+  min-height: 100%;
+}
+.alignedBox,
+.cropArea {
+  position: absolute;
+  background: #ffcb3d55;
+  pointer-events: none;
+}
+#right .para.aligned {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+#right .para {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#anchorTools {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  max-width: 95vw;
+  gap: 2px;
+  z-index: 19;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 6px 25px #0003;
+  border-radius: 10px;
+  padding: 6px;
+  flex-wrap: wrap;
+}
+#anchorTools button {
+  background: transparent;
+  color: var(--fg);
+}
+#anchorTools button:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+#findBar {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  padding: 7px 16px;
+  font-size: 13px;
+}
+#findPreview {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#findText {
+  width: min(240px, 50vw);
+}
+#findBar input,
+#findBar select,
+#studyDialog input:not([type="checkbox"]),
+#studyDialog textarea,
+#studyDialog select,
+.qaCode input:not([type="checkbox"]),
+.qaCode select,
+.qaScopeRow select {
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px;
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+#studyDialog {
+  width: min(580px, 94vw);
+  max-height: 86vh;
+  padding: 0;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 12px 54px #0003;
+}
+#studyDialog::backdrop {
+  background: #11182766;
+}
+.studyTitle {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+#studyBody {
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+#studyBody label {
+  display: block;
+  margin-bottom: 12px;
+}
+#studyBody textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  line-height: 1.6;
+  margin-top: 4px;
+}
+#studyStatus:not(:empty) {
+  padding: 0 18px 14px;
+  color: var(--warn);
+}
+#studyBody .help,
+.quote {
+  background: var(--bg);
+  color: var(--dim);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+#studyBody .qmsg {
+  max-width: 100%;
+  padding: 4px 0;
+  background: transparent;
+}
+.noteCard {
+  margin: 14px 0;
+  padding: 6px 15px;
+  border-left: 3px solid #e7bb41;
+  background: var(--bg);
+}
+.noteCard p {
+  white-space: pre-wrap;
+}
+.noteCard p strong {
+  font-size: 12px;
+  color: var(--dim);
+  margin-right: 6px;
+}
+.noteCard.green {
+  border-color: #15ae76;
+}
+.noteCard.blue {
+  border-color: #458bff;
+}
+.noteCard.pink {
+  border-color: #fa75a7;
+}
+.noteCard p {
+  margin: 8px 0;
+}
+.noteCard .flexRow span,
+.termRow small {
+  flex: 1;
+  color: var(--dim);
+}
+.termForm input {
+  flex: 1 0 100px;
+}
+.termRow {
+  margin-top: 8px;
+}
+.termRow button:first-child {
+  max-width: 75%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#cropPreview {
+  position: relative;
+  overflow: hidden;
+  margin: auto;
+  background: white;
+}
+.cropping .imgwrap * {
+  cursor: crosshair;
+  pointer-events: none;
+}
+.cropArea {
+  border: 2px solid var(--accent);
+  background: #3981fb20;
+  z-index: 10;
+}
+#codeTools summary {
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 27px;
+}
+#codeTools .qaCode {
+  right: 8px;
+  left: auto;
+  top: 78px;
+  width: min(315px, 85vw);
+  padding: 12px;
+  gap: 10px;
+  font-size: 13px;
+}
+#qaPanel {
+  position: relative;
+}
+.qaScopeRow {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.qaScopeRow select {
+  padding: 4px;
+}
+#qaCoverage {
+  color: var(--dim);
+  word-break: break-word;
+}
+.refChip {
+  display: inline-block;
+  padding: 2px 5px;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 5px;
+  font-size: 12px;
+  white-space: normal;
+}
+.unverified {
+  color: var(--warn);
+  font-size: 12px;
+}
+#termChoices:not(:empty) {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+@media (max-width: 960px) {
+  header {
+    gap: 3px;
+    padding: 6px;
+  }
+  header .toolSet + .toolSet {
+    padding-left: 4px;
+  }
+  header .ghost,
+  header summary {
+    padding: 6px 5px;
+  }
+  #docMeta {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 760px) {
+  header .toolMenu,
+  #runMenu .toolMenu {
+    left: auto;
+    right: -60px;
+  }
+  #qaPanel {
+    max-width: 48vw;
+  }
+  .qatools {
+    flex-wrap: wrap;
+  }
+}

@@ -239,15 +239,11 @@ const libPost = (url, body) => fetch(url, {
 
 async function openLibDoc(id) {
   const serial = ++fileSerial;
-  if (es) { es.close(); es = null; }
-  if (esP) { esP.close(); esP = null; }
-  running = false; polishing = false;
-  $("#btnRun").textContent = "开始翻译";
   // 书架是"挑文档"的视图, 挑完就该回到阅读区
   if (isShelf()) setShelf(false);
   snapshotTab();
   // 已打开的文档后端直接激活(不重新解析), 300ms 内完成则不显示 busy。
-  // 注意用浮动卡片而不是写右栏: 右栏是共享画布, 切标签时会被快照存档
+  // 打开进度由独立浮层显示，避免打断当前译文的渲染。
   const busyTimer = setTimeout(() =>
     showBusyOverlay(`<div class="busywrap"><div class="busymsg">正在打开文档 …</div>`
       + `<div class="busybar"><div class="indet"></div></div></div>`, false), 300);
@@ -257,7 +253,7 @@ async function openLibDoc(id) {
     const data = await r.json();
     if (serial !== fileSerial) return;
     const existing = tabs.find((x) => x.id === data.doc);
-    if (existing && existing.leftHTML != null) {
+    if (existing && existing.visited) {
       existing.info = data;
       if (data.doc === activeTab) restoreTab(existing);
       else switchTab(data.doc);

@@ -14,8 +14,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, asdict
-from statistics import median
+from dataclasses import dataclass, asdict, field
 from typing import Iterable
 
 import pymupdf
@@ -44,6 +43,9 @@ class Para:
     text: str         # 原文
     kind: str         # body | heading | caption | list
     y: float          # 页内纵坐标, 用于排序与滚动定位
+
+    rects: list = field(default_factory=list)
+    skip_translation: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -231,6 +233,7 @@ def _heal_fragments(paras: list[Para]) -> list[Para]:
                             prev.text = _HYPHEN_END.sub(r"\1", pt) + ct
                         else:
                             prev.text = pt + " " + ct
+                        prev.rects.extend(p.rects)
                         continue  # 当前段已并入前文, 不再单列
         out.append(p)
     for i, p in enumerate(out):
@@ -240,7 +243,7 @@ def _heal_fragments(paras: list[Para]) -> list[Para]:
 
 # ---------- 段落重建 ----------
 
-def _merge_lines(col: list[Line], body_size: float) -> list[tuple[str, float, float, bool]]:
+def _merge_lines(col: list[Line], body_size: float, *, with_lines=False) -> list[tuple]:
     """把同一列的行合并成自然段。
 
     返回 [(文本, y坐标, 字号, 是否粗体), ...]
@@ -255,7 +258,7 @@ def _merge_lines(col: list[Line], body_size: float) -> list[tuple[str, float, fl
         list_start=_LIST_START,
         emit=lambda buf, text: (
             text, buf[0].y0, max(l.size for l in buf), any(l.bold for l in buf)
-        ),
+        ) + ((buf,) if with_lines else ()),
     )
 
 
@@ -323,7 +326,7 @@ def _extract_document(doc, skip_references: bool):
 
         paras: list[Para] = []
         for col in _split_columns(lines, rect.width):
-            for text, y, size, bold in _merge_lines(col, body_size):
+            for text, y, size, bold, group in _merge_lines(col, body_size, with_lines=True):
                 if _is_noise(text):
                     continue
                 kind = _classify(text, size, bold, body_size)
@@ -343,7 +346,8 @@ def _extract_document(doc, skip_references: bool):
                 if in_refs:
                     continue
                 paras.append(
-                    Para(idx=len(paras), text=text, kind=kind, y=y)
+                    Para(idx=len(paras), text=text, kind=kind, y=y,
+                         rects=linemerge.page_rects(group, page, pno + 1))
                 )
 
         # 保持当前的纵向对照阅读方式：同一高度的左右栏内容相邻出现。

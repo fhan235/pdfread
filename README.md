@@ -1,102 +1,127 @@
 # pdfread
 
-PDF / EPUB / TXT 双栏对照翻译阅读器：左边原文，右边中文译文，滚动同步。
+pdfread 是一个本地运行的双栏阅读器。左栏显示 PDF 原页，右栏逐页显示简体中文译文。点击任意一侧的段落，就能在另一侧核对。也支持 EPUB 和 TXT。
 
-不保留排版，只要读得快、读得懂。适合读论文、报告和原版书。
+![原文与译文的段落对齐](docs/reading.png)
 
-## 30 秒上手
+截图来自 Chromium 端到端测试。示例论文、实验数字和模型回复均为测试数据。
 
-1. 到 [Releases](https://github.com/fhan235/pdfread/releases) 下载对应系统的文件，解压后双击 `pdfread`
+## 快速开始
 
-   | 系统 | 文件 |
-   |---|---|
-   | Windows | `pdfread-windows-x64.zip` |
-   | macOS（含 Intel 芯片） | `pdfread-macos-arm64.dmg` |
-   | Linux | `pdfread-linux-x64.tar.gz` |
+1. 从 [Releases](https://github.com/fhan235/pdfread/releases) 选择系统对应的安装包，安装或解压后打开 pdfread。下文介绍的是当前源码的功能，已发布版本可能不同。
+2. 点「打开」选择文件，拖入 PDF，或粘贴 arXiv、PDF、网页链接。可以直接读原文、搜索和记笔记。
+3. 点右上角齿轮设置服务和模型。使用云端服务时填入 API Key，本地运行 Ollama 时先启动服务并准备好对应模型。
+4. 点「智能翻译」从当前页开始，预读后面两页。只想试译一页时，点旁边的下拉菜单，选「当前页」。
 
-2. 点右上角「设置」，选择翻译服务并填入 API Key
-3. 点「打开」选择文件（也可以拖进窗口，或粘贴 arXiv / 网页链接），再点「开始翻译」
+| 系统 | 安装包 |
+|---|---|
+| Windows x64 | `pdfread-windows-x64.zip` |
+| macOS Apple Silicon（M 系列） | `pdfread-macos-arm64.dmg` |
+| Linux x64 | `pdfread-linux-x64.tar.gz` |
+| Intel Mac | 使用下面的 Python 安装方式 |
 
-> **macOS 提示无法验证开发者**：右键 App →「打开」。若提示「已损坏」，执行 `xattr -cr /Applications/pdfread.app`
-> **Windows SmartScreen 拦截**：点「更多信息」→「仍要运行」
+### 用 Python 启动
 
-## 用 Python 安装
-
-需要 Python 3.10+：
+需要 Python 3.10 或更高版本。在项目根目录执行下列命令。
 
 ```bash
-pip install git+https://github.com/fhan235/pdfread.git
-
-pdfread                  # 启动后在界面中选择文件
-pdfread paper.pdf        # 直接打开
-pdfread paper.pdf --open # 同时打开浏览器
+python -m pip install -e .
+pdfread --open
+pdfread paper.pdf --open
 ```
 
-## 翻译服务
+也可以通过 `python -m pip install git+https://github.com/fhan235/pdfread.git` 安装远端主分支。`pdfread-app` 启动桌面模式。
 
-| 服务 | `--provider` | 密钥环境变量 | 默认模型 |
+## 阅读一篇论文
+
+| 想做的事 | 操作 |
+|---|---|
+| 对照段落 | 悬停预览，点击定位并锁定。底部工具条提供解锁、重译、学术翻译、通俗解释和摘录。按 Esc 退出。 |
+| 查找术语 | 按 ⌘F 或 Ctrl+F，在原文、已加载译文或两者中查找。按 Enter 和 Shift+Enter 前后切换。 |
+| 选择翻译范围 | 下拉菜单可选当前页、当前章节、速览、全文或指定页码。速览根据标题和目录选择摘要、引言和结论所在页。 |
+| 继续阅读 | 切到另一标签时，已开始的翻译会继续。暂停后点「继续翻译」，重试未完成和失败的页面。重开文档会自动读取匹配的本地缓存。 |
+| 阅读原文引用 | 点击 PDF 自带的内部链接跳转，点「返回」或按 Alt+← 回到原处。 |
+| 统一术语 | 拖选原文点「术语」，或打开「更多 → 术语表」。可手动添加，也可让 AI 从全文抽样提出候选，确认后逐条保存。本篇译法优先于全局译法。 |
+| 调整版面 | 在「阅读」中调整缩放、译文字号、显示原文和同步滚动。设置里可以调整布局、主题和论文解析方式。 |
+| 导出 | 「更多 → 导出译文」支持 TXT、Markdown、双语和仅译文。「全文润色」会额外调用翻译模型处理已有译文。 |
+
+**摘录和笔记**　拖选 PDF 文字后可划线、复制、翻译、追问或添加术语。点击译文再点「摘录」，可一起保存原文、译文、个人笔记和 AI 解释。黄色、绿色、蓝色、粉色分别用于重要结论、方法创新、术语定义和待验证内容。在「摘录」中点击页码回到原文，或将本篇笔记导出为 Markdown。
+
+![从摘录回到论文原页](docs/notes.png)
+
+## 问答与研究
+
+- **带出处的回答**　选中文字、当前页、当前章节或全篇检索。长文会优先选取明确指定的页码、当前页、相关段落及邻近内容。回答中的页码按钮只对应本次发给模型的段落编号。编号有效仅说明来源存在，请核对原文是否支持该结论。
+- **速读摘要**　在问答栏点击「速读摘要」。长文分段摘要后汇总，各阶段分别缓存。可在设置中自定义提示词。
+- **图表和公式**　点「框选解读」后拖选区域，检查预览并选择图示、公式、变量、LaTeX、表格或结果比较。点击「确认发送选区」才会把裁剪图交给支持图像输入的问答模型。
+- **多篇对比**　先打开多篇 PDF，在「更多 → 多篇对比」中额外勾选 1 至 5 篇。检查或修改对比问题再发送。可跨文献跳转引用，注意数据集、指标和实验条件的差异。
+- **论文与代码对照**　在「更多」中选择该功能，填入 GitHub 的 `owner/repo` 或仓库网址，选择问题模板。填入问题会开启联网查阅，发送前可以修改。需要支持工具调用的模型。完成后可在问答栏的「论文与代码」里关闭联网。
+
+## 服务和费用
+
+| 服务 | `--provider` | 密钥环境变量 | 项目默认模型 |
 |---|---|---|---|
 | DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | deepseek-chat |
 | 硅基流动 | `silicon` | `SILICON_API_KEY` | Qwen/Qwen2.5-7B-Instruct |
 | 通义千问 | `qwen` | `DASHSCOPE_API_KEY` | qwen-plus |
 | OpenAI | `openai` | `OPENAI_API_KEY` | gpt-4o-mini |
-| Ollama（本机） | `ollama` | 不需要 | qwen2.5:7b |
+| Ollama | `ollama` | 无需密钥 | qwen2.5:7b |
 
-其他 OpenAI 兼容接口可以用 `--base-url` 和 `--model` 接入。
-密钥可以在界面里填写，也可以用环境变量提供，环境变量优先。
+问答栏可单独指定问答模型，留空会沿用翻译模型。其他 OpenAI 兼容服务可用 `--base-url` 和 `--model` 接入。服务商实际支持的模型和价格以个人账户为准。
 
-**参考成本**：98 页、17 万字符的报告翻译一遍，低价模型约 0.1 元，DeepSeek 约 0.5–1 元。
-译文会缓存到本地，重新打开同一文档不会再次计费。
+- 阅读、查找、查看已有译文和笔记不调用模型。云端翻译、摘要、重译、解释和问答可能产生费用。暂停无法撤回已经发出的请求。
+- 翻译缓存按文本、接口、模型、提示词和有效术语表区分。修改术语会停止受影响的任务并切换缓存。恢复相同配置可再次命中原缓存。首次出现附英文的提示按翻译批次生效。
+- 问答会发送所选范围的材料、问题和近期对话。换范围仍会保留会话历史，需要隔离上下文时请新建对话。联网模式还可调用 GitHub 和网页工具。开启「免询问」会减少外部访问确认。
 
-## 主要功能
+## 隐私与备份
 
-- **对照阅读**：译文逐页推送，可以展开每段原文；支持滚动同步、页码跳转、目录和阅读进度记忆
-- **论文模式**：识别图表和公式，自动跳过参考文献，并把被拆断的段落接回去
-- **润色**：对已有译文再处理一遍，让上下文读起来更连贯
-- **划线与划词翻译**：在 PDF 上选中文字后可以高亮，也可以单独翻译
-- **引用跳转**：点击论文里的参考文献编号、Figure / Table、公式、章节引用直接跳到对应位置（跳到图时整张图会出现在视野里），点「← 返回」（或 Alt+←、鼠标侧键）回到原处
-- **AI 问答**：围绕当前文档提问，或一键生成速读摘要
-- **文库**：打开过的文件会自动加入文库，可以用文件夹、标签和搜索管理
-- **导出**：导出为 TXT 或 Markdown，可以选择只要译文或双语对照
-- **桌面应用**：使用原生窗口，支持多标签、自定义主题和应用内更新
+服务默认监听本机 `127.0.0.1`。API Key 优先读取环境变量，其次读取本地配置，接口不向网页返回密钥。云端模型会收到任务所需的文本、术语或图像。使用本机 Ollama 时，请另行留意联网查阅、URL 导入及版本检查产生的网络访问。
 
-## 常用命令行参数
+文库、划线、笔记、问答和术语表保存在配置目录的 `library.db`。升级前可先关闭应用并备份此文件。macOS 默认目录为 `~/Library/Application Support/pdfread/`。缓存目录中的 `uploads/` 可能包含导入的文档副本，清理缓存前请先保留原文件。使用「从文库移除」前请先导出所需的笔记。
 
-| 参数 | 说明 |
+## 常见问题
+
+**为什么能看到页面，搜索却没有结果？** 扫描件通常缺少文字层，需要先做 OCR。复杂多栏、旋转页面和公式可能影响段落顺序与定位。译文搜索只覆盖已经加载的内容。
+
+**如何翻译附录？** 默认保留附录翻译，跳过参考文献和致谢。三者可在论文解析设置中独立调整。跳过翻译的章节仍可搜索和用于问答。章节范围按页划分，缺少目录时根据识别到的标题估计。
+
+**能同时读多少篇？** 单个服务最多同时打开 32 篇文档，达到上限时会提示先关闭标签。关闭、刷新或退出会结束相应的浏览器翻译流，已缓存段落仍可恢复。
+
+## 命令行
+
+| 参数 | 作用 |
 |---|---|
-| `--provider` / `--model` / `--base-url` | 指定翻译服务、模型和接口地址 |
-| `--concurrency N` | 并发请求数，范围 1–32，默认 8 |
-| `--include-references` | 保留参考文献，不自动过滤 |
-| `--root DIR` | 增加界面中允许访问的目录，可以多次指定 |
-| `--port N` | 监听端口，默认 8011，端口被占用时自动往后找 |
+| `--provider`、`--model`、`--base-url` | 设置服务、模型和接口地址 |
+| `--concurrency N` | 每个翻译任务并发数，范围 1–32，默认 8 |
+| `--include-references` | 包含参考文献翻译 |
+| `--root DIR` | 追加可访问目录，可重复指定 |
+| `--port N` | 默认 8011，端口占用时顺延 |
+| `--open` | 启动后打开浏览器 |
 
-相关环境变量：`PDFREAD_PROVIDER`、`PDFREAD_MODEL`、`PDFREAD_BASE_URL`、`PDFREAD_CONFIG_DIR`、`PDFREAD_CACHE_DIR`。
+可通过 `PDFREAD_PROVIDER`、`PDFREAD_MODEL`、`PDFREAD_BASE_URL`、`PDFREAD_CONFIG_DIR` 和 `PDFREAD_CACHE_DIR` 覆盖默认设置。
 
-## 隐私
-
-- 服务只监听本机 `127.0.0.1`
-- API Key 只保存在本机，配置文件权限为 `0600`，不会返回给前端，也不会写入日志
-- 翻译时，正文会发送给你选择的翻译服务；使用 Ollama 时，数据不会离开本机
-
-## 已知限制
-
-- 扫描版 PDF 需要先做 OCR
-- 公式和表格按纯文本处理
-- 版面复杂时，段落顺序可能不准确
-
-## 开发
+## 开发和测试
 
 ```bash
-git clone https://github.com/fhan235/pdfread.git && cd pdfread
-pip install -e '.[test]'
+python -m pip install -e '.[test]'
 python -m pytest -q
-node --test tests/test_frontend.cjs   # 前端测试，需要 Node 22+
+node --test tests/test_frontend.cjs
 
-# 打包（需要在目标系统上构建，不支持交叉编译）
-pip install . pyinstaller && pyinstaller --noconfirm pdfread.spec
+# 可选的 Chromium 端到端测试，使用临时文档、独立数据库和模拟模型
+python -m pip install playwright==1.60.0
+python -m playwright install chromium
+python tests/browser.py
+
+# 在目标系统上打包
+python -m pip install -e '.[build]'
+pyinstaller --noconfirm pdfread.spec
 ```
 
-代码结构、API 和常见修改位置见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+前端测试使用 Node 22。也可用 `uv sync --locked --extra test --extra build` 安装锁定依赖。详细模块和测试说明见 [架构索引](ARCHITECTURE.md)，本次变更见 [版本记录](CHANGELOG.md)。
+
+## 后续方向
+
+可进一步验证扫描件 OCR、复杂双栏与嵌套表格的定位、多语言检索和真实模型的引用准确率。欢迎附上可公开的样例页和复现步骤。
 
 ## License
 

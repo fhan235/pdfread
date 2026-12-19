@@ -73,7 +73,7 @@ let qaSeq = 0;         // 本地新建会话的临时 id(负数, 与服务端 id
 let qaHist = [];       // === 当前会话的 hist
 let qaBusy = false;
 let qaBusySid = 0;     // 正在等待回答的会话, 用于在标签上标记 ●
-let qaLoadedLib = null;   // 已加载会话的文库 id, 避免重复拉取
+
 
 /* 会话标题: 取首条用户提问, 没有则「新对话」。
    maxLen 小一些: 标签很窄, 过长的标题只会被省略号截掉 */
@@ -111,7 +111,9 @@ async function qaPersist(session, lib) {
     const d = await r.json();
     // 新建的会话拿到服务端 id 后要换过来, 否则下次会重复插入
     if (d.id && session.id !== d.id) {
-      const wasCurrent = qaSid === session.id;
+      const wasCurrent = qaSid === session.id && qaHist===session.hist;
+      const owner = tabs.find(tab => tab.qaSessions?.includes(session));
+      if (owner?.qaSid === session.id) owner.qaSid=d.id;
       session.id = d.id;
       if (wasCurrent) qaSid = d.id;
       renderQaSessions();
@@ -120,23 +122,31 @@ async function qaPersist(session, lib) {
 }
 
 /* 进入文档时加载该文档的历史对话; 没有则开一个空会话 */
-async function qaLoadDoc() {
-  const lib = (INFO && INFO.lib) || 0;
-  qaLoadedLib = lib;
-  qaSessions = [];
-  qaSeq = 0;
-  if (lib) {
-    try {
-      const d = await (await fetch("/api/qa/sessions?lib=" + lib)).json();
-      qaSessions = (d.sessions || []).map(
-        (s) => ({ id: s.id, hist: s.hist || [], lib }));
-    } catch (e) { /* 读不到就当没有历史 */ }
-  }
-  if (!qaSessions.length) qaNewSession();
-  const cur = qaSessions[qaSessions.length - 1];
-  qaSid = cur.id;
-  qaHist = cur.hist;
-  renderQA();
+async function qaLoadDoc(t) {
+  const lib = INFO?.lib;
+  if (!lib || !t) return;
+  const sessions = qaSessions;
+  const first = sessions[0];
+  try {
+    const r = await fetch("/api/qa/sessions?lib=" + lib);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (t.qaSessions !== sessions || t.qaLib !== lib) return;
+    const saved = (d.sessions || []).map(s=>({ id:s.id, hist:s.hist || [], lib }));
+    if (!saved.length) return;
+    // A question may have been sent or the tab switched while loading.
+    if (sessions.length===1 && sessions[0]===first && !first.hist.length) {
+      sessions.splice(0, 1, ...saved);
+      t.qaSid = saved.at(-1).id;
+      if (qaSessions===sessions) {
+        qaSid=t.qaSid;
+        qaHist=saved.at(-1).hist;
+      }
+    } else {
+      sessions.unshift(...saved.filter(s=>!sessions.some(x=>x.id===s.id)));
+    }
+    if (qaSessions===sessions) renderQA();
+  } catch (e) { /* Offline: keep the editable local session. */ }
 }
 
 /* 标签内缓存: 切标签时不必重新请求 */
@@ -149,14 +159,13 @@ function qaLoadTab(t) {
     const s = qaSessions.find((x) => x.id === t.qaSid) || qaSessions[0];
     qaSid = s.id;
     qaHist = s.hist;
-    qaLoadedLib = lib;
     return;
   }
   // 没有缓存(新开/刷新): 异步从服务端拉, 先给个空会话占位
   qaSessions = [];
-  qaSeq = 0;
   qaNewSession();
-  qaLoadDoc();
+  qaSaveTab(t);
+  qaLoadDoc(t);
 }
 
 /* 写回标签快照 */
@@ -222,7 +231,7 @@ function qaEmptyHint() {
   d.innerHTML = `<div class="ttl">${ready ? "就这篇文档提问" : "先打开一篇文档"}</div>`
     + `<div class="sub">${ready
       ? `已载入全文约 ${esc(((INFO.chars || 0) / 10000).toFixed(1))} 万字符。`
-        + `每次提问都会把正文发送给翻译服务，超长只保留首尾。`
+        + `提问会把所选范围的相关段落和历史发给问答模型。点击回答中的页码可核对原文。`
       : "打开后即可基于全文问答，或一键生成速读摘要。"}</div>`;
   box.appendChild(d);
 }
@@ -250,7 +259,7 @@ const MD_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const MD_SPAN = /(`[^`]+`|\$\$[\s\S]+?\$\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|\$(?!\s)(?:\\.|[^\n$\\])+?(?<![\s\\])\$)/;
 const MD_SPAN_G = new RegExp(MD_SPAN.source, "g");
 
-function mdRender(src) {
+function mdRender(src, renderReferences) {
   /* 行内变换: 先把代码/公式整段换成占位符, 再做 **粗体** / *斜体*。
      不能先按公式 split 再逐段套正则 —— 模型很爱写
      `**$d^2_{\Pi,i}$：点到切平面的距离**`, 那样 ** 的开闭会落到
@@ -260,12 +269,14 @@ function mdRender(src) {
     const kept = [];
     const masked = String(s).replace(MD_SPAN_G,
       (m) => `\u0000${kept.push(m) - 1}\u0000`);
-    return esc(masked)
+    const formatted = esc(masked)
       // 要求紧邻非空白, 避免把 "a * b * c" 这类乘号当成强调
       .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<b>$1</b>")
-      .replace(/(^|[^*])\*(?=\S)([^*\n]*?\S)\*(?!\*)/g, "$1<i>$2</i>")
-      .replace(/\u0000(\d+)\u0000/g, (_, n) => {
+      .replace(/(^|[^*])\*(?=\S)([^*\n]*?\S)\*(?!\*)/g, "$1<i>$2</i>");
+    const cited = renderReferences ? renderReferences(formatted) : formatted;
+    return cited.replace(/\u0000(\d+)\u0000/g, (_, n) => {
         const seg = kept[+n];
+        if (!seg) return "";
         if (seg[0] === "`") return `<code>${esc(seg.slice(1, -1))}</code>`;
         if (seg.startsWith("$$")) return texRender(seg.slice(2, -2), true);
         if (seg.startsWith("\\[")) return texRender(seg.slice(2, -2), true);
@@ -397,11 +408,11 @@ function mdRender(src) {
   return out.join("");
 }
 
-function addQaBubble(role, text) {
+function addQaBubble(role, text, refs=[]) {
   const d = document.createElement("div");
   d.className = "qmsg " + (role === "user" ? "user" : "bot");
   if (role === "user") d.textContent = text;   // 用户输入纯文本
-  else d.innerHTML = mdRender(text);           // AI 回答按 Markdown 渲染
+  else d.innerHTML = answerHTML(text,refs);           // AI 回答按 Markdown 渲染
   const list = $("#qaList");
   const empty = list.querySelector && list.querySelector(".qaempty");
   if (empty) empty.remove();                   // 有内容了, 空状态让位
@@ -415,7 +426,7 @@ function renderQA() {
   renderQaSessions();
   const box = $("#qaList");
   box.innerHTML = "";
-  for (const m of qaHist) addQaBubble(m.role, m.content);
+  for (const m of qaHist) addQaBubble(m.role, m.content, m.refs);
   qaEmptyHint();
   qaCtxEstimate();
 }
@@ -450,7 +461,7 @@ function qaCtxShow(used, win, estimated) {
   box.title = (estimated
     ? "估算值（按字符数粗算），发送后以模型返回的真实用量为准"
     : "上次请求的真实用量（输入 + 输出）")
-    + "。每次提问都会重发全文与历史，占比接近 100% 时请新开对话。";
+    + "。每次提问会发送检索到的正文与历史，占比接近 100% 时请新开对话。";
 }
 
 let qaCtxSeq = 0;   // 丢弃过期的估算响应(切换会话很快时)
@@ -464,7 +475,7 @@ async function qaCtxEstimate() {
   const seq = ++qaCtxSeq;
   try {
     const r = await libPost("/api/qa/context", {
-      doc: INFO.doc, history: qaHist,
+      doc: INFO.doc, history: qaHist, ...qaFields(curTab()),
       agent: !!($("#qaAgent") && $("#qaAgent").checked),
     });
     if (!r.ok) throw new Error("estimate failed");
@@ -578,6 +589,10 @@ async function qaSend() {
   const inp = $("#qaIn");
   const q = inp.value.trim();
   if (!q) return;
+  if (curTab()?.scope==="selection" && !curTab().selection?.text) {
+    qaStatus("请先选择原文，或更改问答范围");
+    return;
+  }
   if (!INFO || !INFO.loaded) {
     qaStatus("请先打开文档");
     return;
@@ -605,8 +620,9 @@ async function qaSend() {
   let usage = null;   // 服务端在回答结束时推来的真实 token 用量
   try {
     // 流式(SSE over fetch): delta 事件逐块追加, 边收边渲染
+    let refs=[];
     const r = await libPost(agentOn ? "/api/agent-stream" : "/api/ask-stream", {
-      doc: myDoc, question: q, history: myHist.slice(0, -1),
+      doc: myDoc, question: q, history: myHist.slice(0, -1), ...qaFields(myTab),
     });
     if (!r.ok) throw new Error(await errText(r));
     const reader = r.body.getReader();
@@ -636,7 +652,11 @@ async function qaSend() {
         if (di < 0) continue;
         const data = JSON.parse(block.slice(di + 6));
         const ev = (block.match(/^event: (\w+)/) || [])[1];
-        if (ev === "delta") {
+        if (ev === "coverage") {
+          if(live()) $("#qaCoverage").textContent = data.text;
+        } else if (ev === "done") {
+          refs=data.refs||[];
+        } else if (ev === "delta") {
           addText(data.text);
           paint();
         } else if (ev === "failure") {
@@ -683,13 +703,15 @@ async function qaSend() {
       }
     }
     if (!answer) throw new Error("空回答");
-    myHist.push({ role: "assistant", content: answer });
+    myHist.push({ role: "assistant", content: answer, refs });
+    if(live()) thinking.innerHTML=parts.map(p=>p.type==="text"?answerHTML(p.v,refs):qaPart(p)).join("");
     // 一问一答完整了才落库: 不必每个字都写
     qaPersist(mySess.find((x) => x.hist === myHist), myLib);
   } catch (err) {
     usage = null;
     myHist.pop();   // 失败的问题不留在发起方的历史里
     if (live()) {
+      if (!inp.value) inp.value=q;
       thinking.textContent = "出错了：" + err;
       thinking.classList.add("err");
     }
@@ -822,6 +844,7 @@ async function qaSummary() {
     qaPersist(mySess.find((x) => x.hist === myHist), myLib);
   } catch (err) {
     if (live()) {
+      if (!inp.value) inp.value=q;
       thinking.textContent = "出错了：" + err;
       thinking.classList.add("err");
     }

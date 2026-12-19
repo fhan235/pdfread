@@ -11,11 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
-import os
-import re
-import sys
 import multiprocessing
+import os
+import sys as sys
 import tempfile
 import threading
 import time
@@ -26,24 +24,46 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile, Request
-from fastapi.responses import JSONResponse
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
+    JSONResponse,
     Response,
-    StreamingResponse,
 )
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agent
+from .api import library, qa, study, translation, updates
+from .api.qa import HIST_BUDGET as HIST_BUDGET
+from .api.qa import HIST_MAX_MSGS as HIST_MAX_MSGS
+from .api.qa import HIST_MSG_CHARS as HIST_MSG_CHARS
+
+# Keep the existing Python entry points for callers that import them directly.
+from .api.qa import QA_BUDGET as QA_BUDGET
+from .api.qa import _clean_history as _clean_history
+from .api.qa import _fulltext as _fulltext
+from .api.qa import agent_stream as agent_stream
+from .api.qa import ask_doc as ask_doc
+from .api.qa import ask_stream as ask_stream
+from .api.translation import translate_stream as translate_stream
 from .library import Library
-from .pdfworker import (inspect_pdf, page_links, page_words, render_page,
-                        render_page_svg, render_thumb)
 from .paths import cache_dir, config_dir, static_dir, uploads_dir
-from .settings import ConfigError
-from .translate import (AGENT_PROMPT, PROVIDERS, QA_PROMPT, Cache, TransConfig,
-                        Translator, context_window, estimate_tokens)
+from .pdfworker import (
+    inspect_pdf,
+    page_links,
+    page_words,
+    render_page,
+    render_page_svg,
+    render_thumb,
+)
+from .runtime import STATE, _document, _library
+from .settings import ConfigError, get_parse
+from .translate import (
+    PROVIDERS,
+    Cache,
+    TransConfig,
+)
+from .translate import Translator as Translator
 
 MAX_UPLOAD = 200 * 1024 * 1024  # 200 MB
 
@@ -109,19 +129,6 @@ async def local_requests(request: Request, call_next):
     ):
         return JSONResponse({"detail": "仅允许同源访问"}, status_code=403)
     return await call_next(request)
-
-STATE: dict = {
-    "pdf": None,
-    "doc": None,
-    "pages": [],
-    "sizes": [],
-    "roots": [],
-    "cfg": None,
-    "cache": None,
-    "library": None,
-    "docs": {},
-}
-
 
 # ---------- 工具 ----------
 
@@ -190,6 +197,11 @@ def _duplicate_of(path: Path, sha: str) -> dict | None:
         return None
 
 
+def _check_capacity() -> None:
+    if len(STATE["docs"]) >= 32:
+        raise HTTPException(409, "已打开 32 篇文档，请先关闭一个标签再打开新文档")
+
+
 def _register(path: Path, data: dict, name: str | None = None,
               sha: str = "") -> dict:
     # 同一路径重复打开时复用原 id: 前端标签保持稳定, 不产生重复标签
@@ -199,6 +211,8 @@ def _register(path: Path, data: dict, name: str | None = None,
             doc_id = old_id
             STATE["docs"].pop(old_id)
             break
+    if doc_id is None:
+        _check_capacity()
     current = {**data, "path": path, "name": name or path.name,
                "id": doc_id or uuid4().hex}
     try:
@@ -216,8 +230,6 @@ def _register(path: Path, data: dict, name: str | None = None,
     except Exception:
         pass  # 文库登记失败不影响阅读
     STATE["docs"][current["id"]] = current
-    while len(STATE["docs"]) > 16:
-        STATE["docs"].pop(next(iter(STATE["docs"])))
     STATE.update(pdf=path, doc=current, pages=data["pages"], sizes=data["sizes"])
     try:
         from .settings import add_history
@@ -236,7 +248,6 @@ def _inspect_fn(path: Path):
     if suffix == ".txt":
         from .txt import inspect_txt
         return inspect_txt, True, {}
-    from .settings import get_parse
     return inspect_pdf, True, get_parse()
 
 
@@ -264,19 +275,12 @@ async def _restart_executor() -> None:
 
 async def _inspect(path: Path, skip_references: bool) -> dict:
     fn, _, opts = _inspect_fn(path)
-    args = (str(path),) if path.suffix.lower() != ".pdf" else (str(path), skip_references, opts)
+    args = (str(path),) if path.suffix.lower() != ".pdf" else (str(path), skip_references and not STATE.get("include_refs"), opts)
     try:
         return await asyncio.get_running_loop().run_in_executor(_executor(), fn, *args)
     except Exception:
         await _restart_executor()
         raise HTTPException(400, "文件无法解析，请确认文件完整、未加密且包含内容") from None
-
-
-def _document(doc: str = "") -> dict:
-    current = STATE["docs"].get(doc) if doc else STATE["doc"]
-    if current is None:
-        raise HTTPException(410 if doc else 400, "文档已过期，请重新打开" if doc else "尚未加载 PDF")
-    return current
 
 
 @app.exception_handler(ConfigError)
@@ -290,23 +294,6 @@ async def _config_error(request, exc: ConfigError) -> JSONResponse:
         {"detail": f"{exc}。请检查或删除配置文件后重试："
                    f"{config_dir() / 'config.json'}"},
         status_code=500)
-
-
-def _sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
-def _base_cfg() -> TransConfig:
-    """取当前翻译配置的副本。
-
-    未配置模型时 STATE["cfg"] 为 None, 直接 replace() 会抛 TypeError
-    变成 500 纯文本, 前端解析不出原因; 这里转成可读的 400。
-    """
-    cfg = STATE["cfg"]
-    if cfg is None:
-        raise HTTPException(
-            400, "尚未配置模型，请先在顶部设置里选择服务并填写 API Key")
-    return replace(cfg)
 
 
 # ---------- 路由 ----------
@@ -403,7 +390,7 @@ def info(doc: str = "") -> dict:
         "doc": current["id"],
         "title": current["title"],
         "lib": current.get("lib"),
-        "progress": current.get("progress", 0),
+        "progress": _library().get_progress(current["lib"]) if current.get("lib") else 0,
         "toc": current.get("toc") or [],
         "paper_mode": bool(current.get("paper_mode")),
         "fmt": current.get("fmt", "pdf"),
@@ -481,189 +468,6 @@ async def remove_history_api(payload: dict) -> dict:
 
 # ---------- 文库(文件夹 / 标签 / 高亮) ----------
 
-def _library() -> Library:
-    lib = STATE.get("library")
-    if lib is None:
-        raise HTTPException(500, "文库未初始化")
-    return lib
-
-
-@app.get("/api/library")
-def library_overview() -> dict:
-    return _library().overview()
-
-
-@app.post("/api/library/folders")
-def library_add_folder(payload: dict) -> dict:
-    try:
-        return _library().add_folder(str(payload.get("name", "")))
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-
-
-@app.post("/api/library/folders/rename")
-def library_rename_folder(payload: dict) -> dict:
-    try:
-        _library().rename_folder(int(payload.get("id", 0)),
-                                 str(payload.get("name", "")))
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-    return {"ok": True}
-
-
-@app.post("/api/library/folders/delete")
-def library_delete_folder(payload: dict) -> dict:
-    _library().delete_folder(int(payload.get("id", 0)))
-    return {"ok": True}
-
-
-@app.post("/api/library/documents/move")
-def library_move_doc(payload: dict) -> dict:
-    folder = payload.get("folder_id")
-    try:
-        _library().move_document(int(payload.get("id", 0)),
-                                 int(folder) if folder else None)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-    return {"ok": True}
-
-
-@app.post("/api/library/documents/rename")
-def library_rename_doc(payload: dict) -> dict:
-    """改文库条目的显示标题; 传空串则清除, 下次打开恢复用元数据标题。"""
-    title = payload.get("title")
-    if title is not None and not isinstance(title, str):
-        raise HTTPException(400, "title 必须是字符串")
-    try:
-        lib_id = int(payload.get("id", 0))
-        _library().rename_document(lib_id, title)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-    # 已打开的文档(标签页)显示的是内存里的 title, 得一并更新, 否则标签栏
-    # 和标题栏仍是旧名字。清空时回退到 PDF 元数据标题。
-    title = (title or "").strip()[:200]
-    updated: dict[str, str] = {}
-    for d in STATE["docs"].values():
-        if d.get("lib") == lib_id:
-            d["title"] = title or d.get("meta_title", "")
-            updated[d["id"]] = d["title"]
-            if not title and d["title"]:
-                # 解锁后文库里的标题也恢复成元数据标题(否则要等下次打开)
-                try:
-                    _library().upsert_document(
-                        str(d["path"]), d["name"], d["title"])
-                except Exception:
-                    pass
-    return {"ok": True, "docs": updated}
-
-
-@app.post("/api/library/documents/tags")
-def library_set_tags(payload: dict) -> dict:
-    tags = payload.get("tags")
-    if not isinstance(tags, list):
-        raise HTTPException(400, "tags 必须是数组")
-    try:
-        _library().set_tags(int(payload.get("id", 0)), tags)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-    return {"ok": True}
-
-
-@app.post("/api/library/documents/remove")
-def library_remove_doc(payload: dict) -> dict:
-    """从文库移除条目(不删除磁盘文件, 不影响已打开的标签)。"""
-    _library().remove_document(int(payload.get("id", 0)))
-    return {"ok": True}
-
-
-@app.post("/api/library/progress")
-def library_progress(payload: dict) -> dict:
-    """记录阅读进度(当前页码)。"""
-    try:
-        _library().set_progress(int(payload.get("id", 0)),
-                                int(payload.get("page", 0)))
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-    return {"ok": True}
-
-
-@app.get("/api/qa/sessions")
-def qa_sessions_list(lib: int = 0) -> dict:
-    """取某文库文档的全部问答对话。
-
-    lib 为 0(文档未入库, 如临时打开的文件)时返回空列表, 前端照常新建
-    内存会话 —— 问答不该因为没入库就不能用。
-    """
-    if lib <= 0:
-        return {"sessions": []}
-    return {"sessions": _library().list_qa_sessions(lib)}
-
-
-@app.post("/api/qa/sessions")
-def qa_session_save(payload: dict) -> dict:
-    """新建或更新一个对话。返回会话 id(新建时是新分配的)。"""
-    try:
-        lib = int(payload.get("lib", 0) or 0)
-        sid = payload.get("id")
-        sid = int(sid) if sid else None
-    except (TypeError, ValueError):
-        raise HTTPException(400, "lib / id 必须是整数") from None
-    if lib <= 0:
-        raise HTTPException(400, "该文档尚未入库，无法保存对话")
-    hist = payload.get("hist")
-    if not isinstance(hist, list):
-        raise HTTPException(400, "hist 必须是数组")
-    title = str(payload.get("title", ""))[:120]
-    try:
-        return {"id": _library().save_qa_session(lib, sid, hist, title)}
-    except ValueError as exc:
-        # 文档已被移出文库: 这是"数据没了"而不是服务端故障
-        raise HTTPException(404, str(exc)) from None
-
-
-@app.post("/api/qa/sessions/delete")
-def qa_session_delete(payload: dict) -> dict:
-    lib = int(payload.get("lib", 0) or 0)
-    sid = int(payload.get("id", 0) or 0)
-    if lib <= 0 or sid <= 0:
-        raise HTTPException(400, "参数不完整")
-    _library().delete_qa_session(lib, sid)
-    return {"ok": True}
-
-
-@app.post("/api/library/open")
-async def library_open(payload: dict) -> dict:
-    """从文库打开文档。文库条目本身是用户授权的白名单,
-    仍校验文件存在与扩展名, 防数据库被篡改后读取任意文件。"""
-    entry = _library().document_path(int(payload.get("id", 0)))
-    if entry is None:
-        raise HTTPException(404, "文档不在文库中")
-    raw, name = entry
-    p = Path(raw).expanduser().resolve()
-    if not p.is_file() or p.suffix.lower() not in (".pdf", ".epub", ".txt"):
-        raise HTTPException(404, "文件已不在原位置，请重新导入")
-    # 已打开的文档直接激活, 不重复解析(整篇解析是打开的主要耗时)
-    for old in STATE["docs"].values():
-        if old["path"] == p:
-            STATE.update(pdf=p, doc=old, pages=old["pages"], sizes=old["sizes"])
-            try:
-                if STATE["library"] is not None:
-                    STATE["library"].upsert_document(
-                        str(p), old["name"], old.get("title") or "")
-            except Exception:
-                pass
-            return info(old["id"])
-    if not _within_roots(p):
-        parent = p.parent
-        if parent.is_dir():
-            STATE["roots"].append(parent)
-    data = await _inspect(p, True)
-    # 顺带回填哈希: 查重功能上线前入库的老记录借此逐步获得判重能力
-    current = _register(p, data, name,
-                        sha=await asyncio.to_thread(file_sha256, p))
-    return info(current["id"])
-
-
 @app.get("/api/words/{num}")
 async def words(num: int, doc: str = "") -> dict:
     """一页的词坐标, 供划线吸附(仅 PDF)。"""
@@ -698,47 +502,6 @@ async def links(num: int, doc: str = "") -> dict:
         await _restart_executor()
         raise HTTPException(409, "PDF 已变更或无法读取，请重新打开") from None
     return {"page": num, "links": result}
-
-
-@app.get("/api/highlights")
-def list_marks(doc: str = "") -> dict:
-    current = _document(doc)
-    if not current.get("lib"):
-        return {"items": []}
-    return {"items": _library().list_highlights(current["lib"])}
-
-
-@app.post("/api/highlights")
-def add_mark(payload: dict) -> dict:
-    current = _document(str(payload.get("doc", "")))
-    if not current.get("lib"):
-        raise HTTPException(400, "该文档未登记到文库")
-    if not (1 <= int(payload.get("page", 0)) <= len(current["pages"])):
-        raise HTTPException(400, "页码超出范围")
-    try:
-        return _library().add_highlight(
-            current["lib"], int(payload.get("page", 0)),
-            payload.get("rects"), str(payload.get("color", "yellow")))
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-
-
-@app.post("/api/highlights/color")
-def recolor_mark(payload: dict) -> dict:
-    try:
-        ok = _library().set_highlight_color(
-            int(payload.get("id", 0)), str(payload.get("color", "")))
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, str(exc)) from None
-    if not ok:
-        raise HTTPException(404, "划线不存在")
-    return {"ok": True}
-
-
-@app.post("/api/highlights/delete")
-def delete_mark(payload: dict) -> dict:
-    _library().delete_highlight(int(payload.get("id", 0)))
-    return {"ok": True}
 
 
 def _dup_payload(dup: dict, sha: str) -> dict:
@@ -787,6 +550,7 @@ async def open_url(payload: dict) -> dict:
     """
     from .urlfetch import UrlRejected, fetch_document, normalize_url
 
+    _check_capacity()
     raw = payload.get("url", "")
     kind = str(payload.get("kind", "auto"))
     task = str(payload.get("task", ""))
@@ -847,6 +611,7 @@ async def upload(file: UploadFile = File(...), skip_references: bool = True,
     if ext not in (".pdf", ".epub", ".txt"):
         raise HTTPException(400, "仅支持 PDF / EPUB 文件")
 
+    _check_capacity()
     dest_dir = uploads_dir()
     dest = dest_dir / f"{uuid4().hex}{ext}"
     fd, raw = tempfile.mkstemp(prefix="upload-", suffix=".part", dir=dest_dir)
@@ -869,10 +634,10 @@ async def upload(file: UploadFile = File(...), skip_references: bool = True,
                 return JSONResponse(_dup_payload(dup, sha), status_code=409)
         try:
             data = await _inspect(dest, skip_references)
+            current = _register(dest, data, name, sha=sha)
         except HTTPException:
             _cleanup_upload(dest)
             raise
-        current = _register(dest, data, name, sha=sha)
     finally:
         _cleanup_upload(temporary)
         await file.close()
@@ -887,7 +652,7 @@ async def upload(file: UploadFile = File(...), skip_references: bool = True,
 @app.get("/api/settings")
 async def get_settings() -> dict:
     """返回可配置项与各服务密钥的"是否已配置"状态(不返回密钥内容)。"""
-    from .settings import configured, get_proxy, profile, get_summary_prompt
+    from .settings import configured, get_proxy, get_summary_prompt, profile
     from .translate import SUMMARY_PROMPT
 
     done = configured()
@@ -974,17 +739,18 @@ async def set_settings(payload: dict, doc: str = "") -> dict:
 
 
 @app.get("/api/parse-settings")
-async def get_parse_settings() -> dict:
-    from .settings import PARSE_DEFAULTS, get_parse
+async def get_parse_settings(doc: str = "") -> dict:
+    current = _document(doc) if doc else STATE["doc"]
+    from .settings import PARSE_DEFAULTS
     return {"options": get_parse(), "defaults": PARSE_DEFAULTS,
-            "applied_paper_mode": bool(STATE.get("doc") and STATE["doc"].get("paper_mode"))}
+            "applied_paper_mode": bool(current and current.get("paper_mode"))}
 
 
 @app.post("/api/parse-settings")
 async def set_parse_settings(payload: dict, doc: str = "") -> dict:
-    from .settings import get_parse, set_parse
+    from .settings import set_parse
     before, options = get_parse(), set_parse(payload or {})
-    structural = {"paper_mode", "skip_refs", "skip_tables", "mask_math", "fold_formula"}
+    structural = {"paper_mode", "skip_refs", "skip_ack", "skip_appendix", "skip_tables", "mask_math", "fold_formula"}
     current = _document(doc) if doc else STATE["doc"]
     reloaded = False
     if current and any(before.get(k) != options.get(k) for k in structural):
@@ -1140,446 +906,6 @@ async def page_text(num: int, doc: str = "") -> dict:
     return {"page": num, "paras": [p.to_dict() for p in pages[num - 1]]}
 
 
-@app.get("/api/translate")
-async def translate_stream(
-    start: int = 1,
-    end: int = 0,
-    lang: str = "zh",
-    doc: str = "",
-) -> StreamingResponse:
-    """逐页流式翻译(SSE)。边翻边推, 前端立即可读。"""
-    current = _document(doc)
-    pages = current["pages"]
-    if not pages:
-        raise HTTPException(400, "尚未加载 PDF")
-
-    total = len(pages)
-    end = total if end == 0 else end
-    if not 1 <= start <= end <= total or lang != "zh":
-        raise HTTPException(400, "页码范围无效，或目标语言不是 zh")
-
-    cfg: TransConfig = _base_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-
-    async def gen():
-        tasks = set()
-        failed = 0
-        try:
-            yield _sse("meta", {"start": start, "end": end, "total": total, "doc": current["id"]})
-            async def work(n):
-                from .paper import unmask_formulas
-                blocks = pages[n - 1]
-                indexes = [i for i, p in enumerate(blocks) if _translatable(getattr(p, "kind", "body"))]
-                values = await tr.translate([blocks[i].text for i in indexes], lang) if indexes else []
-                if len(values) != len(indexes):
-                    raise ValueError("翻译结果段落数不匹配")
-                out = [""] * len(blocks)
-                for i, value in zip(indexes, values): out[i] = value
-                items = []
-                for p, value in zip(blocks, out):
-                    formulas = getattr(p, "formulas", None) or {}
-                    src = unmask_formulas(p.text, formulas) if formulas else p.text
-                    dst = unmask_formulas(value, formulas) if value and formulas else value
-                    items.append({"idx": p.idx, "kind": p.kind, "src": src, "dst": dst,
-                                  "status": "failed" if dst.startswith("[翻译失败]") else "success"})
-                return n, items
-
-            pending = iter(range(start, end + 1))
-            for _ in range(min(cfg.concurrency, end - start + 1)):
-                tasks.add(asyncio.create_task(work(next(pending))))
-            while tasks:
-                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    tasks.remove(task)
-                    n, items = task.result()
-                    failed += sum(it["status"] == "failed" for it in items)
-                    yield _sse("page", {"page": n, "items": items, "doc": current["id"]})
-                    following = next(pending, None)
-                    if following is not None:
-                        tasks.add(asyncio.create_task(work(following)))
-            yield _sse("done", {"ok": failed == 0, "failed": failed})
-        except Exception:
-            yield _sse("failure", {"message": "翻译任务中断，请重试；已完成段落保留在缓存中"})
-        finally:
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@app.get("/api/polish")
-async def polish_stream(doc: str = "", lang: str = "zh") -> StreamingResponse:
-    """整体润色(第二遍): 取全部已缓存译文, 逐页顺序润色,
-    每页携带上一页润色结尾约 300 字作为衔接上下文。"""
-    current = _document(doc)
-    pages = current["pages"]
-    if not pages:
-        raise HTTPException(400, "尚未加载文档")
-    if lang != "zh":
-        raise HTTPException(400, "目标语言仅支持 zh")
-
-    cfg: TransConfig = _base_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-
-    async def gen():
-        from .paper import unmask_formulas
-        context = ""
-        skipped = 0
-        try:
-            yield _sse("meta", {"total": len(pages), "doc": current["id"]})
-            for n in range(1, len(pages) + 1):
-                idxs, kinds, srcs, dsts = [], [], [], []
-                for p in pages[n - 1]:
-                    if not _translatable(getattr(p, "kind", "body")):
-                        continue
-                    formulas = getattr(p, "formulas", None) or {}
-                    dst = tr.lookup(p.text, lang)
-                    if not dst:
-                        continue
-                    src = unmask_formulas(p.text, formulas) if formulas else p.text
-                    dst = unmask_formulas(dst, formulas) if formulas else dst
-                    idxs.append(p.idx)
-                    kinds.append(p.kind)
-                    srcs.append(src)
-                    dsts.append(dst)
-                if not dsts:
-                    skipped += 1
-                    yield _sse("page", {"page": n, "skip": True,
-                                        "doc": current["id"]})
-                    continue
-                polished = await tr.polish(dsts, context, lang)
-                context = polished[-1][-300:]
-                items = [{"idx": i, "kind": k, "src": s, "dst": d,
-                          "status": "success"}
-                         for i, k, s, d in zip(idxs, kinds, srcs, polished)]
-                yield _sse("page", {"page": n, "items": items,
-                                    "doc": current["id"]})
-            yield _sse("done", {"ok": True, "skipped": skipped})
-        except Exception:
-            yield _sse("failure",
-                       {"message": "润色任务中断，请重试；已完成页面保留在缓存中"})
-
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-QA_BUDGET = 60000  # 问答正文字符预算: 超出保留首 70% + 尾 30%
-
-
-def _fulltext(current: dict, budget: int = QA_BUDGET) -> str:
-    """拼接全文正文(带页码标记), 超预算时掐中段留首尾。"""
-    parts = []
-    for n, page in enumerate(current["pages"], 1):
-        text = "\n".join(p.text for p in page if p.text.strip())
-        if text:
-            parts.append(f"[第{n}页]\n{text}")
-    full = "\n\n".join(parts)
-    if len(full) <= budget:
-        return full
-    head = int(budget * 0.7)
-    return (full[:head] + "\n\n[……中间部分因长度限制省略……]\n\n"
-            + full[-(budget - head):])
-
-
-HIST_MAX_MSGS = 20        # 带入模型的历史条数上限(只取最近的)
-HIST_MSG_CHARS = 8000     # 单条历史字符上限, 超出截断而非丢弃
-HIST_BUDGET = 40000       # 历史总字符预算, 超出从最旧的开始丢
-
-
-def _clean_history(history: list) -> tuple[list[dict], int]:
-    """规整对话历史, 返回 (可发送的历史, 被省略的条数)。
-
-    历史在前端/数据库里可达 200 条、单条 20000 字符, 而模型上下文有限:
-    这里**裁剪而不是拒绝**(旧实现超过 20 条直接 400, 长对话从此无法继续),
-    并保证: 只含 user/assistant、无空消息、同角色相邻合并、首条是 user。
-    """
-    msgs: list[dict] = []
-    for h in history:
-        if not (isinstance(h, dict) and h.get("role") in ("user", "assistant")
-                and isinstance(h.get("content"), str)):
-            continue
-        text = h["content"].strip()
-        if not text:
-            continue
-        if len(text) > HIST_MSG_CHARS:
-            text = text[:HIST_MSG_CHARS] + "\n[……内容过长，已截断]"
-        if msgs and msgs[-1]["role"] == h["role"]:
-            msgs[-1]["content"] += "\n\n" + text
-        else:
-            msgs.append({"role": h["role"], "content": text})
-    total = len(msgs)
-    msgs = msgs[-HIST_MAX_MSGS:]
-    while len(msgs) > 1 and sum(len(m["content"]) for m in msgs) > HIST_BUDGET:
-        msgs.pop(0)
-    while msgs and msgs[0]["role"] != "user":
-        msgs.pop(0)
-    return msgs, total - len(msgs)
-
-
-def _ask_args(payload: dict):
-    """问答类接口的公共入参校验: 文档 / 问题 / 历史(过滤 system 防注入)。
-
-    返回 (文档, 问题, 规整后的历史, 被省略的历史条数)。
-    """
-    current = _document(str(payload.get("doc", "")))
-    question = str(payload.get("question", "")).strip()
-    if not question or len(question) > 4000:
-        raise HTTPException(400, "问题为空或过长(上限 4000 字符)")
-    history = payload.get("history") or []
-    if not isinstance(history, list):
-        raise HTTPException(400, "对话历史格式无效")
-    clean, dropped = _clean_history(history)
-    return current, question, clean, dropped
-
-
-def _usage_event(tr) -> dict | None:
-    """本次请求的 token 用量(服务商没返回则 None), 附上模型窗口供前端算占比。"""
-    u = getattr(tr, "usage", None)
-    if not u:
-        return None
-    return {"prompt_tokens": u["prompt_tokens"],
-            "completion_tokens": u["completion_tokens"],
-            "window": context_window(tr.model)}
-
-
-def _qa_cfg() -> TransConfig:
-    """问答/速读专用配置: 若该服务配置了独立的问答模型则覆盖, 否则沿用翻译模型。"""
-    from .settings import profile
-    cfg: TransConfig = _base_cfg()
-    qa = profile(cfg.provider).get("qa_model", "").strip()
-    if qa:
-        cfg = replace(cfg, model=qa)
-    return cfg
-
-
-@app.post("/api/ask")
-async def ask_doc(payload: dict) -> dict:
-    """基于当前文档全文的 AI 问答(非流式, 保留给简单调用方)。"""
-    current, question, clean, _ = _ask_args(payload)
-    cfg: TransConfig = _qa_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-    try:
-        answer = await tr.ask(question, _fulltext(current), clean)
-    except RuntimeError as e:
-        raise HTTPException(502, str(e)) from None
-    return {"answer": answer}
-
-
-@app.post("/api/ask-stream")
-async def ask_stream(payload: dict) -> StreamingResponse:
-    """流式问答(SSE): delta 事件逐块推送, done/failure 收尾。"""
-    current, question, clean, dropped = _ask_args(payload)
-    cfg: TransConfig = _qa_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-
-    async def gen():
-        try:
-            if dropped:
-                yield _sse("note", {"text": f"较早的 {dropped} 条对话因长度限制未带入本次提问"})
-            async for delta in tr.ask_stream(question, _fulltext(current), clean):
-                yield _sse("delta", {"text": delta})
-            usage = _usage_event(tr)
-            if usage:
-                yield _sse("usage", usage)
-            yield _sse("done", {"ok": True})
-        except RuntimeError as e:
-            yield _sse("failure", {"message": str(e)})
-        except Exception:
-            yield _sse("failure", {"message": "问答请求中断，请重试"})
-
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-AGENT_BUDGET = 24000      # agent 模式正文预算: 要给工具结果留出 token
-CONFIRM_TIMEOUT = 180.0   # 授权弹窗等待上限(秒), 到点视为拒绝
-
-# 待用户授权的工具调用: token -> {event, allow}
-# 本应用为本地单进程(绑 127.0.0.1), 用进程内字典即可, 无需跨进程协调
-_PENDING: dict[str, dict] = {}
-
-
-@app.post("/api/agent/confirm")
-async def agent_confirm(payload: dict) -> dict:
-    """前端授权回执: 唤醒挂起的 agent 循环。"""
-    token = str(payload.get("token", ""))
-    item = _PENDING.get(token)
-    if not item:
-        raise HTTPException(404, "该授权请求已失效")
-    item["allow"] = bool(payload.get("allow"))
-    item["event"].set()
-    return {"ok": True}
-
-
-@app.post("/api/agent-stream")
-async def agent_stream(payload: dict) -> StreamingResponse:
-    """Agent 问答(SSE): 可调用 GitHub/网页工具, L2 工具需用户授权。"""
-    current, question, clean, dropped = _ask_args(payload)
-    cfg: TransConfig = _qa_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-
-    async def gen():
-        # 模型给的 call_id -> 服务端授权 token
-        _PENDING_TOKEN: dict[str, str] = {}
-
-        # 授权回调: 先把 confirm 事件推给前端, 再在此挂起等待回执
-        async def confirm(cid: str, name: str, args: dict) -> bool:
-            token = _PENDING_TOKEN.get(cid)
-            if not token:
-                return False
-            item = _PENDING[token]
-            try:
-                await asyncio.wait_for(item["event"].wait(),
-                                       timeout=CONFIRM_TIMEOUT)
-            except asyncio.TimeoutError:
-                return False
-            finally:
-                _PENDING.pop(token, None)
-                _PENDING_TOKEN.pop(cid, None)
-            return bool(item["allow"])
-
-        try:
-            if dropped:
-                yield _sse("note", {"text": f"较早的 {dropped} 条对话因长度限制未带入本次提问"})
-            if "flash" in (cfg.model or "").lower():
-                yield _sse("note", {
-                    "text": "当前是 flash 类模型，多轮工具调用容易跑偏，"
-                            "建议换用更强的模型"})
-            async for kind, val in tr.agent_stream(
-                    question, _fulltext(current, AGENT_BUDGET), clean,
-                    confirm):
-                if kind == "delta":
-                    yield _sse("delta", {"text": val})
-                elif kind == "confirm":
-                    # 用服务端生成的 token 做凭据, 不直接采信模型给的 id
-                    token = uuid4().hex
-                    _PENDING[token] = {"event": asyncio.Event(),
-                                       "allow": False}
-                    _PENDING_TOKEN[val["id"]] = token
-                    yield _sse("confirm", {
-                        "token": token, "summary": val["summary"],
-                        "url": val.get("args", {}).get("url", ""),
-                        "warnings": val.get("warnings") or []})
-                else:
-                    yield _sse(kind, val if isinstance(val, dict)
-                               else {"text": val})
-            usage = _usage_event(tr)
-            if usage:
-                yield _sse("usage", usage)
-            yield _sse("done", {"ok": True})
-        except RuntimeError as e:
-            yield _sse("failure", {"message": str(e)})
-        except Exception:
-            yield _sse("failure", {"message": "问答请求中断，请重试"})
-        finally:
-            # 客户端中途断开时清理挂起项, 防止协程与字典泄漏
-            for t in list(_PENDING_TOKEN.values()):
-                _PENDING.pop(t, None)
-
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@app.post("/api/qa/context")
-async def qa_context(payload: dict) -> dict:
-    """发送前估算: 下一次提问会带多少上下文(token, 粗估)。
-
-    = 系统提示 + 截断后的全文 + 规整后的历史(+ Agent 工具定义)。
-    真实用量以流式回答结束时的 usage 事件为准, 这里只用于打开对话/切换
-    会话时先给用户一个数量级。
-    """
-    current = _document(str(payload.get("doc", "")))
-    history = payload.get("history") or []
-    if not isinstance(history, list):
-        raise HTTPException(400, "对话历史格式无效")
-    agent_on = bool(payload.get("agent"))
-    clean, dropped = _clean_history(history)
-    cfg: TransConfig = _qa_cfg()
-    model = cfg.model or PROVIDERS[cfg.provider]["model"]
-    text = _fulltext(current, AGENT_BUDGET if agent_on else QA_BUDGET)
-    parts = [AGENT_PROMPT if agent_on else QA_PROMPT, text]
-    parts += [m["content"] for m in clean]
-    if agent_on:
-        parts.append(json.dumps(agent.TOOLS, ensure_ascii=False))
-    tokens = sum(estimate_tokens(p) for p in parts)
-    return {"tokens": tokens, "window": context_window(model),
-            "model": model, "dropped": dropped}
-
-
-@app.post("/api/translate-text")
-async def translate_text(payload: dict) -> dict:
-    """划词翻译: 翻译一小段选中文字(走翻译缓存, 重复划不重复计费)。"""
-    _document(str(payload.get("doc", "")))
-    text = str(payload.get("text", "")).strip()
-    if not text or len(text) > 20000:
-        raise HTTPException(400, "文本为空或过长(上限 20000 字符)")
-    cfg: TransConfig = _base_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-    values = await tr.translate([text], "zh")
-    dst = values[0] if values else ""
-    if dst.startswith("[翻译失败]"):
-        raise HTTPException(502, dst)
-    return {"dst": dst}
-
-
-@app.post("/api/summary")
-async def summary_doc(payload: dict) -> dict:
-    """速读摘要: 固定结构化提示词, 结果按(全文, 模型)缓存, 重开零成本。"""
-    current = _document(str(payload.get("doc", "")))
-    cfg: TransConfig = _qa_cfg()
-    try:
-        tr = Translator(cfg, STATE["cache"])
-    except Exception as e:
-        raise HTTPException(400, str(e))
-    # 用户自定义的摘要提示词(空串 = 内置默认), 换提示词会换缓存命名空间
-    from .settings import get_summary_prompt
-    tr.set_summary_prompt(get_summary_prompt())
-    text = _fulltext(current)
-    key = Cache.key(text, tr.summary_model, "zh")
-    hit = STATE["cache"].get_many([key]).get(key)
-    if hit:
-        return {"answer": hit, "cached": True}
-    try:
-        answer = await tr.summarize(text)
-    except RuntimeError as e:
-        raise HTTPException(502, str(e)) from None
-    STATE["cache"].put_many([(key, answer)])
-    return {"answer": answer, "cached": False}
-
-
 @app.get("/api/raw")
 async def raw_pdf(doc: str = "") -> FileResponse:
     current = _document(doc)
@@ -1590,15 +916,14 @@ async def raw_pdf(doc: str = "") -> FileResponse:
 
 
 # ---------- 版本更新 ----------
-# Release 查询/下载校验的纯逻辑在 release.py; 这里保留路由, 以及
-# 带运行时状态的部分(检查结果缓存、下载串行锁、进度上报)。
-from .release import (_ASSET_RE, _UPDATE_MAX, _UPDATE_REPO, _UPDATE_SUMS,
-                      _UPDATE_TTL, _VER_RE, _asset_name, _pick_asset,
-                      _update_client, _update_proxy, _update_ssl_context,
-                      _ver_tuple, fetch_latest)
+from .release import _UPDATE_REPO as _UPDATE_REPO
+from .release import _UPDATE_TTL, fetch_latest
+from .release import _pick_asset as _pick_asset
+from .release import _update_client as _update_client
+from .release import _update_proxy as _update_proxy
+from .release import _ver_tuple as _ver_tuple
 
 _update_cache: dict = {"ts": 0.0, "data": None}
-_download_lock = asyncio.Lock()   # 「仅下载」与「一键更新」写同一文件, 串行化
 
 
 async def _latest_release(force: bool = False) -> dict:
@@ -1613,170 +938,6 @@ async def _latest_release(force: bool = False) -> dict:
     data = await fetch_latest()
     _update_cache.update(ts=time.time(), data=data)
     return data
-
-
-def _consume_update_result() -> dict | None:
-    """启动时检查上次自动更新的结果(成功/失败), 只报一次。"""
-    marker = cache_dir() / "update" / "pending.json"
-    try:
-        data = json.loads(marker.read_text("utf-8"))
-        marker.unlink()
-    except Exception:
-        return None
-    from . import __version__
-    want = str(data.get("version", ""))
-    ok = bool(want) and _ver_tuple(__version__) >= _ver_tuple(want)
-    return {"ok": ok, "version": want, "log": str(data.get("log", ""))}
-
-
-@app.get("/api/update/check")
-async def update_check(force: bool = False) -> dict:
-    data = dict(await _latest_release(force))   # 复制, 不污染检查结果缓存
-    data["apply_block"] = _apply_block()
-    result = _consume_update_result()
-    if result is not None:
-        data["update_result"] = result
-        from .updater import cleanup
-        await asyncio.to_thread(cleanup, cache_dir() / "update")   # 上次的暂存区/备份
-    return data
-
-
-def _apply_block() -> str:
-    """一键安装不可用的原因; 可用时返回空串。"""
-    if not getattr(sys, "frozen", False):
-        return "源码/开发模式不支持自动安装，请用 pip 升级或到发布页重新下载"
-    from .paths import install_target
-    from .updater import preflight
-    return preflight(install_target()[0])
-
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-async def _fetch_checksum(client, version: str, name: str) -> str:
-    """从同一 Release 的 SHA256SUMS.txt 取安装包的校验值; 取不到则拒绝安装。"""
-    url = (f"https://github.com/{_UPDATE_REPO}/releases/download"
-           f"/v{version}/{_UPDATE_SUMS}")
-    r = await client.get(url, headers={"User-Agent": "pdfread-updater"})
-    if r.status_code == 200 and len(r.content) <= 65536:
-        for line in r.text.splitlines():
-            parts = line.split()
-            if (len(parts) == 2 and parts[1].lstrip("*") == name
-                    and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0])):
-                return parts[0].lower()
-    raise HTTPException(502, f"该版本没有提供 {name} 的校验值，为安全起见不自动安装，"
-                             "请到发布页手动下载")
-
-
-async def _download_asset(data: dict, task: str = "") -> Path:
-    """下载最新安装包到缓存目录并做 SHA-256 校验, 返回路径。
-
-    - 只接受本仓库该版本 Release 下的固定地址(版本号/文件名也做格式校验)
-    - 校验值取自同一 Release 的 SHA256SUMS.txt, 没有校验文件则拒绝
-    - 先写 .part, 校验通过才改名; 已存在且校验一致的文件直接复用
-    """
-    url = data.get("asset_url") or ""
-    if not data.get("newer") or not url:
-        raise HTTPException(400, data.get("error") or "没有可用的新版本")
-    latest, name = str(data.get("latest", "")), str(data.get("asset_name", ""))
-    expected = (f"https://github.com/{_UPDATE_REPO}/releases/download"
-                f"/v{latest}/{name}")
-    if not (_VER_RE.fullmatch(latest) and _ASSET_RE.fullmatch(name)
-            and url == expected):
-        raise HTTPException(400, "下载地址不合法")
-
-    async with _download_lock:
-        dest_dir = cache_dir() / "downloads"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest, part = dest_dir / name, dest_dir / (name + ".part")
-        try:
-            async with _update_client(timeout=60.0,
-                                      follow_redirects=True) as client:
-                digest = await _fetch_checksum(client, latest, name)
-                if dest.is_file() and await asyncio.to_thread(_sha256, dest) == digest:
-                    _set_progress(task, "done", 1, 1)
-                    return dest
-                h = hashlib.sha256()
-                async with client.stream(
-                        "GET", url,
-                        headers={"User-Agent": "pdfread-updater"}) as r:
-                    if r.status_code != 200:
-                        raise HTTPException(502, f"下载失败: HTTP {r.status_code}")
-                    size = 0
-                    total = int(r.headers.get("content-length") or 0) or None
-                    with part.open("wb") as fh:
-                        async for chunk in r.aiter_bytes(1 << 16):
-                            size += len(chunk)
-                            if size > _UPDATE_MAX:
-                                raise HTTPException(413, "安装包过大")
-                            fh.write(chunk)
-                            h.update(chunk)
-                            _set_progress(task, "download", size, total)
-            if h.hexdigest() != digest:
-                raise HTTPException(502, "安装包校验失败（SHA-256 不一致），已丢弃，请重试")
-            part.replace(dest)
-        except HTTPException:
-            part.unlink(missing_ok=True)
-            raise
-        except Exception as exc:
-            part.unlink(missing_ok=True)
-            raise HTTPException(502, f"下载失败: {exc}") from None
-    _set_progress(task, "done", 1, 1)
-    return dest
-
-
-@app.post("/api/update/download")
-async def update_download(task: str = "") -> dict:
-    """下载并校验最新安装包(「仅下载」, 以及「一键更新」确认前的下载阶段)。"""
-    data = await _latest_release()
-    dest = await _download_asset(data, task)
-    return {"path": str(dest), "name": dest.name, "size": dest.stat().st_size,
-            "version": data.get("latest", "")}
-
-
-@app.post("/api/update/apply")
-async def update_apply() -> dict:
-    """一键更新(用户确认后调用): 暂存新版本 -> 以新版本启动安装器 -> 本进程退出。
-
-    安装器等本进程退出后才替换安装目录, 详见 updater 模块。
-    写入 pending 标记, 下次启动时在检查接口中回执更新结果。
-    仅打包后的桌面应用可用; 源码模式请用 pip 升级。
-    """
-    block = _apply_block()
-    if block:
-        raise HTTPException(400, block)
-    from . import updater
-    from .paths import install_target
-
-    data = await _latest_release()
-    pkg = await _download_asset(data)   # 已下载且校验一致时直接复用
-    target = install_target()[0]
-    workdir = cache_dir() / "update"
-    workdir.mkdir(parents=True, exist_ok=True)
-    version = str(data.get("latest", ""))
-    log_path = workdir / "update.log"
-    try:
-        exe, plan = await asyncio.to_thread(
-            updater.prepare, pkg, target, os.getpid(), version, workdir)
-    except Exception as exc:
-        raise HTTPException(500, f"准备更新失败: {exc}") from None
-
-    marker = workdir / "pending.json"
-    marker.write_text(json.dumps({"version": version, "ts": time.time(),
-                                  "log": str(log_path)}, ensure_ascii=False), "utf-8")
-    try:
-        updater.spawn(exe, plan)
-    except Exception as exc:
-        marker.unlink(missing_ok=True)
-        raise HTTPException(500, f"启动安装器失败: {exc}") from None
-    _schedule_exit()   # 不依赖前端再调 shutdown, 安装器等的就是本进程退出
-    return {"ok": True, "version": version, "log": str(log_path),
-            "install_dir": str(target)}
 
 
 # ---------- 页面心跳 / 关页退出看门狗 ----------
@@ -1861,6 +1022,7 @@ def configure(
     skip_references: bool = True,
 ) -> None:
     """由 CLI / 桌面入口调用, 装配运行时状态。"""
+    STATE["include_refs"] = not skip_references
     STATE["cfg"] = cfg
     if STATE["cache"] is not None:
         STATE["cache"].close()
@@ -1874,9 +1036,5 @@ def configure(
         _load(pdf, skip_references)
 
 
-def _translatable(kind: str) -> bool:
-    from .settings import get_parse
-    options = get_parse()
-    if kind == "figtext": return bool(options.get("translate_figtext"))
-    if kind == "caption": return bool(options.get("translate_caption", True))
-    return kind in {"body", "heading", "list"}
+for module in (library, translation, qa, study, updates):
+    app.include_router(module.router)

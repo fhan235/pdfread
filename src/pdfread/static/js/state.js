@@ -19,8 +19,7 @@ async function errText(r) {
 }
 
 const left = $("#left"), right = $("#right");
-let INFO = null, syncOn = true, showSrc = false, running = false, es = null;
-let polishing = false, esP = null;
+let INFO = null, syncOn = true, showSrc = false;
 let fileSerial = 0, leftObserver = null;
 
 /* 心跳: 供桌面版浏览器模式判断页面是否还活着(全部关闭则自动退出);

@@ -2,15 +2,15 @@
 /* 页面以 SVG 矢量渲染(文字转路径), 任意缩放/分屏都清晰,
    不再需要按宽度计算 DPI 或布局变化后重取 */
 
-function buildLeft() {
+function buildLeft(fresh=true) {
   left.innerHTML = "";
   // 重新解析后词坐标与划线坐标都可能变化, 一起清掉强制重取
   // (只清 words 不清 marks 的话, 旧划线会按新页面尺寸错位渲染)
-  if (INFO.doc) {
+  if (fresh && INFO.doc) {
     delete wordsByDoc[INFO.doc];
     delete marksByDoc[INFO.doc];
   }
-  resetLinkNav(INFO.doc);   // 页面重建, 旧的返回位置作废
+  if(fresh) resetLinkNav(INFO.doc);   // 页面重建, 旧的返回位置作废
   const epub = INFO.fmt !== "pdf";   // EPUB/TXT 均走章节渲染
   for (let i = 1; i <= INFO.pages; i++) {
     const [w, h] = INFO.sizes[i - 1] || [612, 792];
@@ -42,7 +42,7 @@ function attachLeftObserver() {
       const el = e.target;
       const p = +el.dataset.p;
       if (epub) {
-        // done 只在成功后设置: 请求中途切标签时快照里的占位符没有 done,
+        // done 只在成功后设置: 请求中途切标签时页面会重建,
         // 恢复后 observer 会重新拉取, 不再卡在"章节加载中"
         if (el.dataset.done || el.dataset.loading) return;
         el.dataset.loading = "1";
@@ -63,7 +63,7 @@ function attachLeftObserver() {
         return;
       }
       if (!el.src) el.src = `/api/page/${p}.svg?doc=${documentId}`;   // SVG 与缩放无关, 加载一次即可
-      // 链接层单独标记完成: 请求中途切标签时快照里没有 done, 恢复后重新拉取
+      // 链接层单独标记完成: 切回标签时会重建页面, 恢复后重新拉取
       const ll = el.parentElement && el.parentElement.querySelector(".llayer");
       if (ll && !ll.dataset.done) { loadLinks(p, documentId); return; }
       io.unobserve(el);
@@ -71,64 +71,6 @@ function attachLeftObserver() {
   }, { rootMargin: "700px" });
   leftObserver = io;
   left.querySelectorAll(epub ? ".echapter" : "img").forEach((i) => io.observe(i));
-}
-
-/* ---------------- 翻译（SSE 流式） ---------------- */
-function run() {
-  if (running) { es && es.close(); finish(); return; }
-  if (polishing) { $("#runStatus").textContent = "润色进行中，请先停止或等待完成"; return; }
-  const t0 = curTab();
-  if (t0 && t0.view === "polished") {
-    $("#runStatus").textContent = "当前是润色通读视图，点顶栏「逐页」返回后再翻译";
-    return;
-  }
-  if (!INFO || !INFO.loaded) { openPicker(); return; }
-  if (!INFO.ready) { openCfg(); return; }
-
-  const s = Number($("#pStart").value), e = Number($("#pEnd").value);
-  const lim = e === 0 ? INFO.pages : e;
-  if (!Number.isInteger(s) || !Number.isInteger(e) || s < 1 || s > lim || lim > INFO.pages) {
-    $("#runStatus").textContent = "请输入有效页码范围";
-    return;
-  }
-
-  right.innerHTML = "";
-  for (let i = s; i <= lim; i++) {
-    const d = document.createElement("div");
-    d.className = "pg"; d.id = "R" + i;
-    d.innerHTML =
-      `<span class="pgno">${i} / ${INFO.pages}</span>` +
-      `<div class="skeleton">翻译中…</div>`;
-    right.appendChild(d);
-  }
-
-  running = true;
-  const tab = curTab();
-  if (tab) { tab.running = true; renderTabs(); }
-  $("#btnRun").textContent = "停止";
-  let done = 0, total = lim - s + 1;
-
-  es = new EventSource(`/api/translate?start=${s}&end=${e}&doc=${INFO.doc}`);
-  const stream = es;
-
-  es.addEventListener("page", (ev) => {
-    const d = JSON.parse(ev.data);
-    if (es !== stream || d.doc !== INFO.doc) return;
-    renderPage(d.page, d.items);
-    done++;
-    $("#bar > div").style.width = (done / total * 100) + "%";
-  });
-  es.addEventListener("done", () => { if (es === stream) { stream.close(); finish(); } });
-  es.addEventListener("failure", () => { if (es === stream) { stream.close(); finish(); } });
-  es.onerror = () => { if (es === stream) { stream.close(); finish(); } };
-}
-
-function finish() {
-  running = false;
-  const tab = curTab();
-  if (tab) { tab.running = false; renderTabs(); }
-  $("#btnRun").textContent = "开始翻译";
-  setTimeout(() => ($("#bar > div").style.width = "0"), 900);
 }
 
 /* ---------------- 页码跳转 ---------------- */
@@ -179,123 +121,56 @@ $("#tocList").addEventListener("click", (e) => {
   if (it && INFO && INFO.loaded) scrollToPage(+it.dataset.pg, true);
 });
 
-/* ---------------- 阅读进度记忆 ---------------- */
-let progTimer = null, lastProg = 0;
-left.addEventListener("scroll", () => {
-  if (!INFO || !INFO.lib) return;
+/* 切换、关闭、刷新时立即提交防抖中的进度。 */
+let progTimer, followTimer;
+function flushProgress(t, beacon=false) {
+  if (!t || t!==curTab() || !t.info.lib || !left.children?.length) return;
   clearTimeout(progTimer);
-  progTimer = setTimeout(() => {
-    const cur = topPage(left);
-    if (cur && cur.n !== lastProg) {
-      lastProg = cur.n;
-      libPost("/api/library/progress", { id: INFO.lib, page: cur.n })
-        .catch(() => {});
+  const page=currentPage();
+  if (!page || page===t.info.progress) return;
+  const body={id:t.info.lib,page};
+  t.info.progress=page;
+  const url="/api/library/progress";
+  if (beacon) navigator.sendBeacon(url,new Blob([JSON.stringify(body)],{type:"application/json"}));
+  else libPost(url,body).catch(()=>{ if(t.info.progress===page) t.info.progress=0; });
+}
+window.addEventListener("pagehide",()=>flushProgress(curTab(),true));
+// Viewport widths change when dragging a splitter, toggling QA or resizing the window.
+// Capture the page before reflow. Ignore scroll events caused by that reflow.
+function rememberViewport(t) {
+  if (!left.clientWidth || t.info.fmt !== "pdf") return;
+  t.viewport={width:left.clientWidth, pos:topPage(left)};
+}
+if(typeof ResizeObserver !== "undefined"){
+  new ResizeObserver(()=>{
+    const t=curTab();
+    if(!t || !left.clientWidth || t.info.fmt!=="pdf")return;
+    const prev=t.viewport;
+    if(prev?.pos && prev.width!==left.clientWidth){
+      const {n, frac}=prev.pos;
+      const el=document.getElementById("L"+n);
+      if(el){
+        holdSync(n);
+        scrollPaneTo(left,el,frac,0);
+        if(syncOn)alignRight(n);
+      }
     }
-  }, 1500);
-}, { passive: true });
-
-/* ---------------- 整体润色(第二遍) ---------------- */
-function togglePolish() {
-  if (polishing) {  // 进行中再点 = 停止
-    if (esP) { esP.close(); esP = null; }
-    finishPolish("已停止，已完成页面保留在缓存中");
-    return;
-  }
-  const t = curTab();
-  if (!INFO || !INFO.loaded || !t) { openPicker(); return; }
-
-  if (t.view === "polished") {  // 返回逐页对照视图
-    t.polishedHTML = right.innerHTML;
-    t.view = "pages";
-    right.classList.remove("polish-mode");
-    right.innerHTML = t.rightHTML
-      || `<div class="empty">点击 <b>开始翻译</b> 默认翻译全文</div>`;
-    $("#btnPolish").textContent = "润色";
-    $("#runStatus").textContent = "";
-    return;
-  }
-
-  // 已有润色结果 -> 直接切换, 不重复消耗
-  if (t.polishedHTML != null) {
-    t.rightHTML = right.innerHTML;
-    t.view = "polished";
-    right.classList.add("polish-mode");
-    right.innerHTML = t.polishedHTML;
-    right.scrollTop = 0;
-    $("#btnPolish").textContent = "逐页";
-    $("#runStatus").textContent = "";
-    return;
-  }
-  startPolish(t);
+    rememberViewport(t);
+  }).observe(left);
 }
-
-function startPolish(t) {
-  if (running) { $("#runStatus").textContent = "翻译进行中，请先停止"; return; }
-  if (!INFO.ready) { openCfg(); return; }
-  const chars = (INFO.chars / 10000).toFixed(1);
-  if (!confirm(`将对全部已翻译内容（原文约 ${chars} 万字符）做第二遍整体润色，`
-    + `消耗与全文翻译相当的额度，耗时也与全文翻译相当。\n`
-    + `未翻译的页会跳过；原逐页译文保留不动。\n\n继续？`)) return;
-
-  t.rightHTML = right.innerHTML;
-  t.view = "polished";
-  right.classList.add("polish-mode");
-  $("#btnPolish").textContent = "停止润色";
-  // 复用 R{页码} 骨架, renderPage / 跳转 / 导出 / 滚动同步全部沿用
-  right.innerHTML = "";
-  for (let i = 1; i <= INFO.pages; i++) {
-    const d = document.createElement("div");
-    d.className = "pg"; d.id = "R" + i;
-    d.innerHTML = `<span class="pgno">${i} / ${INFO.pages}</span>`
-      + `<div class="skeleton">等待润色…</div>`;
-    right.appendChild(d);
-  }
-  right.scrollTop = 0;
-
-  polishing = true;
-  let done = 0, skipped = 0;
-  esP = new EventSource(`/api/polish?doc=${INFO.doc}`);
-  const stream = esP;
-  esP.addEventListener("page", (ev) => {
-    const d = JSON.parse(ev.data);
-    if (esP !== stream || d.doc !== INFO.doc) return;
-    if (d.skip) {
-      skipped++;
-      const box = document.getElementById("R" + d.page);
-      if (box) box.innerHTML = `<span class="pgno">${d.page} / ${INFO.pages}</span>`
-        + `<div class="skeleton" style="opacity:.4">（本页尚未翻译，已跳过）</div>`;
-    } else {
-      renderPage(d.page, d.items);
-    }
-    done++;
-    $("#bar > div").style.width = (done / INFO.pages * 100) + "%";
-  });
-  esP.addEventListener("done", (ev) => {
-    if (esP !== stream) return;
-    const d = JSON.parse(ev.data);
-    finishPolish(d.skipped ? `润色完成（${d.skipped} 页未翻译被跳过）` : "润色完成");
-  });
-  esP.addEventListener("failure", (ev) => {
-    if (esP !== stream) return;
-    const d = JSON.parse(ev.data);
-    finishPolish(d.message || "润色中断");
-  });
-  esP.onerror = () => { if (esP === stream) finishPolish("连接中断"); };
+function readingScroll(){
+  const t=curTab();
+  if(!t) return;
+  if(t.viewport?.width===left.clientWidth) rememberViewport(t);
+  clearTimeout(progTimer); clearTimeout(followTimer);
+  progTimer=setTimeout(()=>flushProgress(t),500);
+  followTimer=setTimeout(()=>smartFollow(t),350);
+  const title=right.querySelector(".readerStart h3");
+  if(title) title.textContent="从第 "+currentPage()+" 页开始";
+  if (INFO?.loaded) $("#jumpTo").placeholder = currentPage()+" / "+INFO.pages;
 }
-
-function finishPolish(msg) {
-  polishing = false;
-  if (esP) { esP.close(); esP = null; }
-  const t = curTab();
-  if (t && t.view === "polished") {
-    t.polishedHTML = right.innerHTML;  // 留下半成品, 下次直接续看
-    $("#btnPolish").textContent = "逐页";
-  } else {
-    $("#btnPolish").textContent = "润色";
-  }
-  if (msg) $("#runStatus").textContent = msg;
-  setTimeout(() => ($("#bar > div").style.width = "0"), 900);
-}
+left.addEventListener("scroll",readingScroll,{passive:true});
+right.addEventListener("scroll",()=>{if(!left.clientWidth)readingScroll()},{passive:true});
 
 function renderPage(n, items) {
   const box = document.getElementById("R" + n);
@@ -311,7 +186,7 @@ function renderPage(n, items) {
   box.innerHTML = head + shown.map((it) => {
     const bad = it.status === "failed" || it.dst.startsWith("[翻译失败]");
     const dst = tidy(it.dst);
-    return `<div class="para ${it.kind}${bad ? " err" : ""}${showSrc ? " show-src" : ""}">`
+    return `<div data-anchor="${n}-${it.idx}" class="para ${it.kind}${bad ? " err" : ""}${showSrc ? " show-src" : ""}">`
       + `<div class="dst">${esc(dst)}</div>`
       + `<div class="src">${esc(it.src)}</div></div>`;
   }).join("");
@@ -339,6 +214,7 @@ function topPage(pane, prefix) {
   const kids = pane.children;
   for (let i = 0; i < kids.length; i++) {
     const k = kids[i];
+    if (!k.id || !/^[LR]\d+$/.test(k.id)) continue;
     if (k.offsetTop + k.offsetHeight > y + 40) {
       return { n: +k.id.slice(1), frac: (y - k.offsetTop) / (k.offsetHeight || 1) };
     }

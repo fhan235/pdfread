@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from statistics import median
-from typing import Any, Callable, Iterable, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 _WS = re.compile(r"\s{2,}")
 
@@ -115,6 +115,15 @@ def continues(
         and not new_item
         and (hyphen or prev_full or not prev_ends)
     )
+
+
+def page_rects(lines, page, number):
+    """Keep display coordinates even when a paragraph spans columns or pages."""
+    import pymupdf
+    matrix = page.rotation_matrix
+    return [[number, *(round(x, 2) for x in
+                       (pymupdf.Rect(ln.x0, ln.y0, ln.x1, ln.y1) * matrix))]
+            for ln in lines]
 
 
 def merge_lines(

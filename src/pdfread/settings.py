@@ -203,7 +203,7 @@ def translation_config(provider=None, model=None, base_url=None, **kwargs):
 
 PARSE_DEFAULTS = {
     "paper_mode": "auto", "translate_figtext": False,
-    "translate_caption": True, "skip_refs": True,
+    "translate_caption": True, "skip_refs": True, "skip_ack": True, "skip_appendix": False,
     "skip_tables": True, "mask_math": True, "fold_formula": True,
 }
 HISTORY_MAX = 20

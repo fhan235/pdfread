@@ -13,17 +13,34 @@ def inspect_pdf(path: str, skip_references: bool = True, parse_options: dict | N
         from . import paper
         paper_mode = parse_options.get("paper_mode") == "on" or paper.looks_like_paper(path)
     if paper_mode:
-        pages, sizes = paper.extract_paper(path, skip_refs=parse_options.get("skip_refs", True),
+        pages, sizes = paper.extract_paper(path, skip_refs=skip_references and parse_options.get("skip_refs", True),
+                                           skip_ack=parse_options.get("skip_ack", True),
+                                           skip_appendix=parse_options.get("skip_appendix", False),
                                            skip_tables=parse_options.get("skip_tables", True),
                                            mask_math=parse_options.get("mask_math", True),
                                            fold_formula=parse_options.get("fold_formula", True))
     else:
-        pages, sizes = extract_pages(path, skip_references=skip_references)
+        # Preserve all paragraphs for search and QA in general PDF mode, too.
+        from .paper import section_kind
+        pages, sizes = extract_pages(path, skip_references=False)
+        excluded = {"refs":skip_references and parse_options.get("skip_refs",True),
+                    "ack":parse_options.get("skip_ack",True),
+                    "appendix":parse_options.get("skip_appendix",False)}
+        section = ""
+        for n, blocks in enumerate(pages,1):
+            for block in blocks:
+                if block.kind == "heading" and n >= len(pages)*.4:
+                    section = section_kind(block.text, section)
+                block.skip_translation = excluded.get(section,False)
     with pymupdf.open(path) as doc:
         title = doc.metadata.get("title") or ""
         # [[级别, 标题, 页码]], 截断防御异常文档的超长目录
         toc = [[int(lvl), str(t)[:200], int(pg)] for lvl, t, pg in
                doc.get_toc()[:500] if 1 <= pg <= len(pages)]
+    if not toc:
+        # Prefer the author’s outline. Page-level heading anchors are a fallback.
+        toc = [[1, b.text[:200], n] for n, blocks in enumerate(pages, 1)
+               for b in blocks if b.kind == "heading"][:500]
     after = Path(path).stat()
     stamp = (after.st_mtime_ns, after.st_size)
     if stamp != (before.st_mtime_ns, before.st_size):
@@ -284,7 +301,10 @@ def page_words(path: str, num: int, stamp: tuple) -> list[list]:
     if (st.st_mtime_ns, st.st_size) != stamp:
         raise ValueError("PDF 已被修改，请重新打开")
     with pymupdf.open(path) as doc:
-        words = doc[num - 1].get_text("words")
+        page = doc[num - 1]
+        words = page.get_text("words")
+        if page.rotation:
+            words = [(*tuple(pymupdf.Rect(w[:4]) * page.rotation_matrix), *w[4:]) for w in words]
     lines: dict[tuple, list] = {}
     for w in words:
         lines.setdefault((w[5], w[6]), []).append(w)
@@ -293,3 +313,18 @@ def page_words(path: str, num: int, stamp: tuple) -> list[list]:
         ordered.extend(sorted(lines[key], key=lambda w: w[0]))
     return [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2),
              w[4], w[5], w[6]] for w in ordered]
+
+
+def crop_png(path, num, stamp, box):
+    """Render only a user-approved region in display coordinates, bounded to 1600px."""
+    import math
+    st = Path(path).stat()
+    if (st.st_mtime_ns, st.st_size) != stamp or not all(math.isfinite(x) for x in box):
+        raise ValueError("文档或选区无效")
+    with pymupdf.open(path) as doc:
+        pg = doc[num - 1]
+        rect = pymupdf.Rect(box)
+        if not pg.rect.contains(rect) or min(rect.width, rect.height) < 3:
+            raise ValueError("选区越界")
+        scale = min(3, 1600 / max(rect.width, rect.height))
+        return pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=rect, alpha=False).tobytes("png")

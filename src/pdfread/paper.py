@@ -15,14 +15,12 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, asdict, field
+from dataclasses import asdict, dataclass, field
 from statistics import median
-from typing import Iterable
 
 import pymupdf
 
 from . import linemerge
-
 
 # ---------- 数据结构 ----------
 
@@ -51,6 +49,10 @@ class Block:
     # 公式占位符还原表: {"F1": "原始公式文本"}
     formulas: dict[str, str] = field(default_factory=dict)
 
+    rects: list = field(default_factory=list)
+    skip_translation: bool = False
+    section: str = ""
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -68,11 +70,6 @@ _SECTION_WORD = re.compile(
     r"acknowledgual|acknowledge?ments?|references?|bibliography|appendix|"
     r"supplementary(?:\s+material)?)\s*$",
     re.I,
-)
-# 跳过区起始
-_REF_HEAD = re.compile(
-    r"^\s*(references?|bibliography|acknowledge?ments?|"
-    r"appendix|supplementary(?:\s+material)?)\b", re.I
 )
 # 图/表标题
 _CAPTION = re.compile(
@@ -353,7 +350,7 @@ def _clean(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
-def _merge_lines(col: list[Line]) -> list[tuple[str, float, float, bool, bool]]:
+def _merge_lines(col: list[Line], *, with_lines=False) -> list[tuple]:
     """把同一列的行合并成段。
 
     返回 [(文本, y, 字号, 粗体, 是否图表内), ...]
@@ -379,7 +376,7 @@ def _merge_lines(col: list[Line]) -> list[tuple[str, float, float, bool, bool]]:
         emit=lambda buf, text: (
             text, buf[0].y0, max(l.size for l in buf),
             any(l.bold for l in buf), buf[0].in_fig,
-        ),
+        ) + ((buf,) if with_lines else ()),
         split_before=split_before,
         clean=_clean,
     )
@@ -509,6 +506,7 @@ def _merge_formulas(prev: Block, b: Block) -> None:
     mask_formulas 对每个块独立从 F1 编号, 缝合时直接 update 会让
     后块覆盖前块的同名键, 两个 ⟦F1⟧ 都还原成后块公式(静默错内容)。
     """
+    prev.rects.extend(b.rects)
     for key in list(b.formulas):
         if key in prev.formulas:
             n = 1
@@ -543,6 +541,8 @@ def _stitch_pages(pages: list[list[Block]], fold_formula: bool) -> list[list[Blo
         j = len(kept) - 1
         while j >= 0:
             b = kept[j][1]
+            if b.kind == "heading":
+                return None
             if b.kind == "body" and len(b.text.strip()) >= 12:
                 return b
             j -= 1
@@ -599,16 +599,33 @@ def _stitch_pages(pages: list[list[Block]], fold_formula: bool) -> list[list[Blo
 
 # ---------- 主流程 ----------
 
+def section_kind(text, section):
+    """Detect independent end sections, including numbered headings."""
+    head = re.sub(r"^\d+\.?\s+", "", text.strip()).lower()
+    if re.match(r"references?\b|bibliography\b|works\s+cited\b|参考文献", head):
+        section = "refs"
+    elif re.match(r"acknowledge?ments?\b|致谢", head):
+        section = "ack"
+    elif re.match(r"appendi(?:x|ces)\b|supplementary\b|附录", head) or (
+        section in ("refs", "ack") and re.match(r"^[A-Z][. ]", text)
+    ):
+        section = "appendix"
+
+    return section
+
+
 def extract_paper(
     path: str,
     skip_refs: bool = True,
     skip_tables: bool = True,
     mask_math: bool = True,
     fold_formula: bool = True,
+    skip_ack: bool = True,
+    skip_appendix: bool = False,
 ) -> tuple[list[list[Block]], list[tuple[float, float]]]:
     """解析学术论文, 返回 (每页块列表, 每页尺寸)。
 
-    skip_refs     跳过参考文献/致谢/附录
+    skip_refs     仅控制参考文献翻译，保留可检索的原文
     skip_tables   跳过纯数据表格行
     mask_math     行内公式用占位符替代后再翻译
     fold_formula  把独立成行的公式并回相邻正文, 复原被截断的段落
@@ -616,7 +633,7 @@ def extract_paper(
     doc = pymupdf.open(path)
     try:
         return _extract_paper_doc(
-            doc, skip_refs, skip_tables, mask_math, fold_formula
+            doc, skip_refs, skip_tables, mask_math, fold_formula, skip_ack, skip_appendix
         )
     finally:
         # 无论解析中途是否异常都必须关闭, 否则句柄会残留在
@@ -630,6 +647,8 @@ def _extract_paper_doc(
     skip_tables: bool,
     mask_math: bool,
     fold_formula: bool,
+    skip_ack: bool = True,
+    skip_appendix: bool = False,
 ) -> tuple[list[list[Block]], list[tuple[float, float]]]:
     """extract_paper 的主体(文档已由调用方保证关闭)。"""
     # 正文基准字号
@@ -645,7 +664,8 @@ def _extract_paper_doc(
 
     pages: list[list[Block]] = []
     sizes: list[tuple[float, float]] = []
-    in_skip = False
+    section = ""
+    excluded = {"refs": skip_refs, "ack": skip_ack, "appendix": skip_appendix}
     total = doc.page_count
 
     for pno, page in enumerate(doc):
@@ -662,23 +682,15 @@ def _extract_paper_doc(
 
         blocks: list[Block] = []
         for col in _split_columns(lines, rect.width):
-            for text, y, size, bold, in_fig in _merge_lines(col):
+            for text, y, size, bold, in_fig, group in _merge_lines(col, with_lines=True):
                 if _is_noise(text):
                     continue
                 kind = _classify(text, size, bold, in_fig, body_size)
 
-                # 参考文献/致谢/附录: 后半部分的独立标题触发
-                if (
-                    skip_refs and not in_skip
-                    and kind == "heading"
-                    and _REF_HEAD.match(text)
-                    and pno >= total * 0.4
-                ):
-                    in_skip = True
-                if in_skip and skip_refs:
-                    continue
-                if kind == "table" and skip_tables:
-                    continue
+                # Only omit from translation. Appendix and acknowledgements have
+                # independent boundaries and remain available to search and QA.
+                if kind == "heading" and pno + 1 >= total * 0.4:
+                    section = section_kind(text, section)
 
                 formulas: dict[str, str] = {}
                 if mask_math and kind in ("body", "caption", "list"):
@@ -686,7 +698,9 @@ def _extract_paper_doc(
 
                 blocks.append(
                     Block(idx=len(blocks), text=text, kind=kind, y=y,
-                          formulas=formulas)
+                          formulas=formulas, section=section,
+                          skip_translation=excluded.get(section, False) or (kind == "table" and skip_tables),
+                          rects=linemerge.page_rects(group, page, pno + 1))
                 )
 
         pages.append(blocks)

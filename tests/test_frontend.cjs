@@ -8,7 +8,7 @@ const katex = require('../src/pdfread/static/vendor/katex/katex.min.js');
 // 前端按功能拆成多个经典脚本, 共享全局作用域, 加载顺序即依赖顺序。
 // boot.js(启动序列)不在此列: 它只负责在浏览器里把各模块串起来,
 // 单测不需要真的跑启动流程。
-const JS_FILES = ['state', 'tabs', 'pages', 'library', 'highlight', 'links', 'mathtex', 'panels', 'ui', 'prefs', 'update'];
+const JS_FILES = ['state', 'tabs', 'pages', 'tasks', 'study', 'library', 'highlight', 'links', 'mathtex', 'panels', 'ui', 'prefs', 'update', 'notebook', 'research'];
 const script = JS_FILES
   .map((f) => fs.readFileSync(`src/pdfread/static/js/${f}.js`, 'utf8'))
   .join('\n');
@@ -71,8 +71,11 @@ test('translation request identifies the tab document', () => {
   run('INFO = {loaded:true,ready:true,pages:3,doc:"document-a"}');
   element('#pStart').value = '1';
   element('#pEnd').value = '1';
-  run('run()');
-  assert.match(run('es.url'), /doc=document-a/);
+  run('tabs=[{id:INFO.doc,info:INFO}];activeTab=INFO.doc;initReading(curTab());');
+  element('#right').children = [];
+  element('#right').getBoundingClientRect = element('#R1').getBoundingClientRect = () => ({top:0});
+  run('run("range")');
+  assert.match(run('curTab().job.stream.url'), /doc=document-a/);
 });
 
 test('markdown table renders even with blank lines between rows', () => {
@@ -604,4 +607,47 @@ test('renaming a document refreshes its open tab and the title bar', () => {
   run('applyDocTitles({ d2: "改了" })');
   assert.match(element('#tabbar').innerHTML, /改了/);
   assert.equal(element('#docTitle').textContent, 'a.pdf');
+});
+
+test('query matches original and translated passages and preserves cross-page anchors', () => {
+  const {run} = setup();
+  run('const t={index:[[{idx:0,src:"Mesh MESH",rects:[[1,0,0,10,10],[2,0,0,10,10]]}]],translated:{1:[{idx:0,dst:"网格 Mesh"}]}};indexAnchors(t);');
+  assert.equal(run('t.lineMap[2][0].key'), '1-0');
+  assert.equal(run('findIn(t,"mesh","all").length'), 3);
+  assert.equal(run('findIn(t,"网格","dst")[0].page'), 1);
+  assert.equal(run('findIn(t,"网格","src").length'), 0);
+});
+
+test('chapter and quick reading respect nested table of contents', () => {
+  const {run} = setup();
+  run('const book={pages:10,toc:[[1,"Introduction",1],[2,"Context",2],[1,"Methods",3],[1,"Conclusion",9],[1,"Appendix",10]]}');
+  assert.equal(run('sectionRange(book,1).join()'), '1,2');
+  assert.equal(run('sectionRange(book,3).join()'), '3,8');
+  assert.equal(run('quickPages({info:book}).join()'), '1,2,9');
+  assert.equal(run('sectionRange({pages:100},7).join()'), '7,7');
+});
+
+test('only validated prose citations become buttons, never code or fabricated references', () => {
+  const {run} = setup();
+  const content = '证据 [D1P2B3] 无效 [D9P8B7] 代码 ' + String.fromCharCode(96) + '[D1P2B3]' + String.fromCharCode(96);
+  const html = run('answerHTML(' + JSON.stringify(content) + ',["[D1P2B3]"])');
+  assert.equal((html.match(/data-ref=/g)||[]).length, 1);
+  assert.match(html,/data-ref="1-2-3"/);
+  assert.match(html,/引用未验证/);
+  assert.match(html,/<code>\[D1P2B3\]<\/code>/);
+});
+
+test('retry retains only unfinished and failed pages, never touches a second tab', () => {
+  const {run} = setup();
+  run('tabs=[{id:"a",info:{}},{id:"b",info:{}}];activeTab="b";tabs.forEach(initReading);');
+  run('tabs[0].job={stream:{close(){}},remaining:new Set([4,5]),failed:[2]};cancelTask(tabs[0]);');
+  assert.equal(run('tabs[0].pending.join()'), '4,5,2');
+  assert.equal(run('tabs[1].pending.length'), 0);
+  assert.equal(run('tabs[0].job'), null);
+});
+
+test('Markdown excerpts include attribution, location and notes', () => {
+  const {run} = setup();
+  const text=run('excerptMarkdown({info:{title:"研究"}},[{page:8,created:1,color:"blue",original:"mesh",translation:"网格",note:"来源",explanation:"计算几何"}])');
+  for(const part of ['研究','第 8 页','术语定义','mesh','网格','来源','计算几何']) assert.ok(text.includes(part));
 });

@@ -193,7 +193,7 @@ async function recoverLib() {
 }
 
 left.addEventListener("mousedown", (e) => {
-  if (e.button !== 0 || !INFO || INFO.fmt !== "pdf") return;
+  if (left.classList.contains("cropping") || e.button !== 0 || !INFO || INFO.fmt !== "pdf") return;
   if (!INFO.lib) { recoverLib(); return; }
   const wrap = e.target.closest(".imgwrap");
   if (!wrap) return;
@@ -241,8 +241,8 @@ function confirmSelection(doc, page, layer, rects, text, x, y) {
   const pop = $("#hlConfirm");
   pop.style.display = "flex";   // 按钮并排
   paintHlColors(hlColor);
-  pop.style.left = Math.min(x, window.innerWidth - 380) + "px";
-  pop.style.top = (y + 8) + "px";
+  pop.style.left = Math.max(4,Math.min(x, window.innerWidth-pop.offsetWidth-6)) + "px";
+  pop.style.top = Math.min(y+8, window.innerHeight-pop.offsetHeight-6) + "px";
 }
 
 document.addEventListener("mouseup", (e) => {
@@ -295,7 +295,7 @@ $("#hlOk").onclick = async () => {
   try {
     // 保存到发起手势时的文档快照, 即使期间切换了标签也不串档
     const r = await libPost("/api/highlights", {
-      doc: p.doc, page: p.page, rects: p.rects, color: hlColor });
+      doc: p.doc, page: p.page, rects: p.rects, color: hlColor, original:p.text, translation:p.translation||"" });
     if (!r.ok) throw new Error(await errText(r));
     const m = await r.json();
     const bag = (marksByDoc[p.doc] = marksByDoc[p.doc] || {});
@@ -376,7 +376,7 @@ function showTrPop(text, x, y) {
   pop.textContent = text;
   pop.style.display = "block";
   pop.style.left = Math.max(8, Math.min(x, window.innerWidth - 380)) + "px";
-  pop.style.top = (y + 8) + "px";
+  pop.style.top = Math.min(y+8, window.innerHeight-pop.offsetHeight-6) + "px";
 }
 function hideTrPop() { $("#trPop").style.display = "none"; }
 
@@ -389,9 +389,21 @@ $("#hlTr").onclick = async () => {
     const r = await libPost("/api/translate-text", { doc: p.doc, text: p.text });
     if (!r.ok) throw new Error(await errText(r));
     const d = await r.json();
+    p.translation=d.dst;
+    if(INFO?.doc!==p.doc || pendingMark!==p) return;
     showTrPop(d.dst, p.x, p.y);
+    const save=document.createElement("button");
+    save.textContent="保存双语摘录";
+    save.className="ghost";
+    save.onclick=()=>{
+      if (pendingMark===p) $("#hlOk").click();
+      hideTrPop();
+    };
+    $("#trPop").appendChild(document.createElement("br"));
+    $("#trPop").appendChild(save);
+    $("#trPop").style.top=Math.max(4,Math.min(p.y+8,window.innerHeight-$("#trPop").offsetHeight-6))+"px";
   } catch (err) {
-    showTrPop("翻译失败：" + err, p.x, p.y);
+    if(INFO?.doc===p.doc && pendingMark===p) showTrPop("翻译失败：" + err, p.x, p.y);
   }
 };
 
@@ -442,9 +454,9 @@ $("#hlDel").onclick = async () => {
 };
 document.addEventListener("mousedown", (e) => {
   if (!e.target.closest("#hlPop")) hideHlPop();
-  if (!e.target.closest("#hlConfirm")) discardPending();
+  if (!e.target.closest("#hlConfirm,#trPop")) discardPending();
   if (!e.target.closest("#trPop")) hideTrPop();
 }, true);
-left.addEventListener("scroll", () => { hideHlPop(); discardPending(); },
+left.addEventListener("scroll", () => { hideHlPop(); hideTrPop(); discardPending(); },
                       { passive: true });
 

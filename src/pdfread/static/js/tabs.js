@@ -1,14 +1,14 @@
-/* ---------------- 多文档标签 ---------------- */
-/* 每个标签保存一份面板快照(HTML+滚动位置+页码范围),
-   切换时恢复; 未激活标签的翻译流会停掉, 已翻段落留在服务端缓存,
-   回来后重新翻译可秒出已缓存部分 */
-let tabs = [];      // {id, info, leftHTML, rightHTML, leftTop, rightTop, pStart, pEnd, running, qaSessions, qaSid}
+/* 标签只存文档与交互数据，关闭标签才终止其翻译。 */
+let tabs = [];
 let activeTab = null;
 
 const curTab = () => tabs.find((t) => t.id === activeTab);
 const tabName = (t) => (t.info && (t.info.title || t.info.name)) || "未命名";
 
+$("#btnCloseDoc").onclick = () => { if (activeTab) closeTab(activeTab); };
+
 function renderTabs() {
+  $("#btnCloseDoc").hidden = !tabs.length;
   const bar = $("#tabbar");
   bar.classList.toggle("on", tabs.length > 0);
   bar.innerHTML = tabs.map((t) =>
@@ -83,66 +83,50 @@ $("#tabbar").addEventListener("dragend", () => {
 });
 
 function snapshotTab() {
-  discardPending();   // 切换/关闭标签前取消未确认的划线预览
-  const t = curTab();
+  discardPending();
+  hideHlPop();
+  hideTrPop();
+  const t=curTab();
   if (!t) return;
-  // 右栏内容按当前视图分别存档: 逐页译文 / 润色全文互不覆盖
-  if (t.view === "polished") t.polishedHTML = right.innerHTML;
-  else t.rightHTML = right.innerHTML;
-  Object.assign(t, {
-    info: INFO,
-    leftHTML: left.innerHTML,
-    leftTop: left.scrollTop, rightTop: right.scrollTop,
-    pStart: $("#pStart").value, pEnd: $("#pEnd").value,
-  });
-  qaSaveTab(t);   // 问答会话组(多对话窗口)按标签各存一份
+  flushProgress(t);
+  t.pos=left.getBoundingClientRect ? panePos(left,"L") : null;
+  t.rpos=right.getBoundingClientRect ? panePos(right,"R") : null;
+  t.qaDraft=$("#qaIn").value;
+  t.pStart=$("#pStart").value;
+  t.pEnd=$("#pEnd").value;
+  qaSaveTab(t);
 }
-
 function restoreTab(t) {
-  INFO = t.info;
-  activeTab = t.id;
-  sessionStorage.setItem("pdfread.doc", t.id);
-  $("#docTitle").textContent = INFO.title || INFO.name;
+  if (!t.translated) initReading(t);
+  INFO=t.info;
+  activeTab=t.id;
+  sessionStorage.setItem("pdfread.doc",t.id);
+  $("#docTitle").textContent=INFO.title||INFO.name;
   refreshMeta();
-  $("#btnRun").title = INFO.ready ? "" : INFO.warn;
-  if (t.leftHTML == null) {
-    // 新标签: 首次构建
-    buildLeft();
-    // 恢复上次阅读进度(静默, 不写状态栏)
-    if (INFO.progress > 1) {
-      setTimeout(() => scrollToPage(INFO.progress, true), 150);
-    }
-    if (!INFO.ready) {
-      right.innerHTML = `<div class="empty">尚未配置翻译服务密钥<br /><br />`
-        + `<span style="font-size:12px">正在打开设置面板…</span></div>`;
-      // 首次打开自动弹出设置, 会话内只弹一次, 避免反复打扰
-      if (!sessionStorage.getItem("cfgPrompted")) {
-        sessionStorage.setItem("cfgPrompted", "1");
-        setTimeout(openCfg, 350);
-      }
-    } else {
-      right.innerHTML = `<div class="empty">点击 <b>开始翻译</b> 默认翻译全文`
-        + `<br /><br /><span style="font-size:12px">顶栏「跳到」输入页码可一键跳转</span></div>`;
-    }
-  } else {
-    left.innerHTML = t.leftHTML;
-    right.innerHTML = (t.view === "polished" && t.polishedHTML != null)
-      ? t.polishedHTML : (t.rightHTML ?? "");
-    left.scrollTop = t.leftTop || 0;
-    right.scrollTop = t.rightTop || 0;
-    attachLeftObserver();  // 恢复后重新接管未加载的占位图
+  $("#qaIn").value=t.qaDraft||"";
+  $("#pStart").value=t.pStart||1;
+  $("#pEnd").value=t.pEnd||0;
+  $("#jumpTo").placeholder="页码";
+  if (INFO.doc) {
+    buildLeft(!t.visited);
+    t.visited=true;
+    const pos=t.pos||{n:Math.min(INFO.pages,INFO.progress||1),frac:0};
+    holdSync(pos.n);
+    const el=document.getElementById("L"+pos.n);
+    if(el)scrollPaneTo(left,el,pos.frac,0);
+    rememberViewport(t);
+    drawTranslations(t);
+    const r=t.rpos && document.getElementById("R"+t.rpos.n);
+    if(r)scrollPaneTo(right,r,t.rpos.frac,0);
+    loadReading(t);
+    updateStudy(t);
+    smartFollow(t);
   }
-  right.classList.toggle("polish-mode", t.view === "polished");
-  $("#btnPolish").textContent = t.view === "polished" ? "逐页" : "润色";
   qaLoadTab(t);
   renderQA();
   renderTOC();
-  lastProg = (INFO && INFO.progress) || 0;
-  $("#pStart").value = t.pStart ?? 1;
-  $("#pEnd").value = t.pEnd ?? 0;
-  suppress.left = suppress.right = 0;
-  lastTop.left = lastTop.right = 0;
-  syncLinkBack();   // 返回栈按文档保存, 切到哪个标签显示哪个的
+  syncLinkBack();
+  showTask(t);
 }
 
 function switchTab(id) {
@@ -151,26 +135,16 @@ function switchTab(id) {
   // (当前标签也要处理, 否则在书架里点正在读的那个标签会毫无反应)
   if (isShelf()) setShelf(false);
   if (id === activeTab) return;
-  const wasRunning = running || polishing;
-  if (es) { es.close(); es = null; }
-  if (esP) { esP.close(); esP = null; }
-  running = false;
-  polishing = false;
-  const old = curTab();
-  if (old) old.running = false;
-  $("#btnRun").textContent = "开始翻译";
   snapshotTab();
   restoreTab(tabs.find((t) => t.id === id));
-  $("#runStatus").textContent = wasRunning
-    ? "已切换文档，任务已停止（已完成部分在缓存中，重新执行可秒出）" : "";
   renderTabs();
 }
 
 async function closeTab(id) {
   const idx = tabs.findIndex((t) => t.id === id);
   if (idx < 0) return;
-  if (id === activeTab && es) { es.close(); es = null; }
-  if (id === activeTab && esP) { esP.close(); esP = null; polishing = false; }
+  if (id===activeTab) flushProgress(curTab());
+  cancelTask(tabs[idx]);
   fetch("/api/docs/close", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id }),
@@ -179,12 +153,17 @@ async function closeTab(id) {
   dropDocCache(id);   // 释放该文档的划线/词坐标/返回栈缓存
   if (activeTab === id) {
     activeTab = null;
-    running = false;
     $("#btnRun").textContent = "开始翻译";
     if (tabs.length) {
       restoreTab(tabs[Math.min(idx, tabs.length - 1)]);
     } else {
       INFO = null;
+      qaSessions = [];
+      qaHist = [];
+      $("#qaIn").value = "";
+      renderQA();
+      updateStudy(null);
+      $("#runStatus").textContent="";
       sessionStorage.removeItem("pdfread.doc");
       syncEreadBtn();
       syncLinkBack();
@@ -200,22 +179,12 @@ async function closeTab(id) {
 /* 打开成功后的统一入口: 已有同 id 标签则重建, 否则新建标签 */
 function addOrActivateTab(data) {
   if (document.body.classList.contains("lib")) loadLibrary();  // 侧栏打开时即时反映新入库
-  if (es) { es.close(); es = null; }
-  if (esP) { esP.close(); esP = null; }
-  running = false;
-  polishing = false;
-  $("#btnRun").textContent = "开始翻译";
-  let t = tabs.find((x) => x.id === data.doc);
-  if (t) {
-    Object.assign(t, { info: data, leftHTML: null, rightHTML: null,
-                       polishedHTML: null, view: "pages",
-                       pStart: 1, pEnd: 0, running: false });
-  } else {
-    t = { id: data.doc, info: data, leftHTML: null, rightHTML: null,
-          polishedHTML: null, view: "pages",
-          pStart: 1, pEnd: 0, running: false };
-    tabs.push(t);
-  }
+  snapshotTab();
+  let t=tabs.find(x=>x.id===data.doc);
+  if(t)cancelTask(t);
+  else { t={id:data.doc}; tabs.push(t); }
+  Object.assign(t,{info:data,visited:false,loading:null,pos:null,rpos:null});
+  initReading(t);
   restoreTab(t);
   renderTabs();
 }
@@ -233,8 +202,8 @@ async function init(data = null) {
       const r = await fetch("/api/info?doc=" + encodeURIComponent(d.id));
       if (!r.ok) continue;  // 已过期(如被并发关闭)则跳过
       const infoData = await r.json();
-      tabs.push({ id: d.id, info: infoData, leftHTML: null, rightHTML: null,
-                  polishedHTML: null, view: "pages",
+      tabs.push({ id: d.id, info: infoData, visited: false,
+                  view: "pages",
                   pStart: 1, pEnd: 0, running: false });
     } catch (e) { /* 单个恢复失败不影响其余 */ }
   }

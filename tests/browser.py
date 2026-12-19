@@ -1,0 +1,234 @@
+"""Run explicitly with a Playwright interpreter. The server uses PDFREAD_TEST_PYTHON."""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check(tab, root):
+    def shot(name):
+        if os.environ.get("PDFREAD_SCREENSHOTS"):
+            tab.screenshot(path=str(Path(os.environ["PDFREAD_SCREENSHOTS"]) / (name + ".png")))
+
+    def jump(n):
+        tab.fill("#jumpTo", str(n))
+        tab.press("#jumpTo", "Enter")
+
+    def active(n):
+        tab.wait_for_function(f"currentPage()==={n}")
+
+    def click(css):
+        tab.locator(css).first.click()
+
+    def run(mode):
+        click("#runMenu summary")
+        click(f"[data-run='{mode}']")
+
+    tab.wait_for_function("!!curTab()?.index")
+    shot("start")
+    click("#L1 .plink")
+    click("#linkBack")
+    active(1)
+    jump(20)
+    active(20)
+    tab.wait_for_timeout(760)
+    tab.reload()
+    tab.wait_for_function("!!curTab()?.index")
+    active(20)
+    for w in [980, 1280]:
+        tab.set_viewport_size({"width": w, "height": 800})
+        tab.wait_for_timeout(150)
+        active(20)
+    click("header details:has(#zoomIn) summary")
+    click("#zoomIn")
+    active(20)
+    click("#zoomVal")
+    click("header details:has(#zoomIn) summary")
+    click("#btnQA")
+    tab.wait_for_timeout(200)
+    active(20)
+    click("#btnQA")
+    active(20)
+    run("page")
+    tab.wait_for_selector("#R20 .para")
+    active(20)
+    tab.reload()
+    tab.wait_for_selector("#R20 .para")
+    active(20)
+    click("#R20 .para")
+    tab.wait_for_selector("#L20 .alignedBox")
+    click("#explain")
+    expect(tab.locator("#studyResult")).to_contain_text("示例解释")
+    click("#studyClose")
+    click("#dismissPara")
+    run("smart")
+    tab.wait_for_function("!curTab().running && curTab().smart && !!curTab().translated[22]")
+    assert tab.evaluate("Object.keys(curTab().translated).length===3")
+    jump(21)
+    tab.wait_for_function("!curTab().running && !!curTab().translated[23]")
+    assert tab.evaluate("!curTab().translated[24]")
+    click("#btnRun")
+    jump(20)
+    # The PDF text layer is SVG paths. Use extracted line bounds to exercise left-to-right alignment.
+    point = tab.evaluate("""() => {
+      const wrap=document.querySelector('#L20 .imgwrap').getBoundingClientRect();
+      const [w,h]=INFO.sizes[19];
+      const [,x,y,x1,y1]=curTab().anchors['20-1'].rects[0];
+      return [wrap.x+(x+x1)*wrap.width/(2*w),wrap.y+(y+y1)*wrap.height/(2*h)];
+    }""")
+    tab.mouse.click(*point)
+    expect(tab.locator('#R20 [data-anchor="20-1"]')).to_have_class(re.compile("aligned"))
+    click("#dismissPara")
+    click("#R20 .para:nth-of-type(4)")
+    tab.wait_for_timeout(350)
+    source = tab.locator("#L20 .alignedBox").first.bounding_box()
+    target = tab.locator("#R20 .aligned").bounding_box()
+    assert abs(source["y"] - target["y"]) < 24
+    shot("reading")
+    click("#clipPara")
+    tab.fill("#field-note", "保留方法差异，复现时核对两组的采样预算。")
+    click("#noteAi")
+    tab.wait_for_function("document.querySelector('#field-explanation').value.includes('示例解释')")
+    click("#saveNote")
+    tab.wait_for_selector(".noteCard")
+    shot("notes")
+    with tab.expect_download() as download:
+        click("#notesExport")
+    assert "保留方法差异" in download.value.path().read_text()
+    click("#studyClose")
+    click("#dismissPara")
+    tab.keyboard.press("Control+f")
+    tab.select_option("#findScope", "dst")
+    tab.fill("#findText", "固定预算")
+    expect(tab.locator("#findCount")).to_contain_text("译文")
+    click("#findNext")
+    click("#findPrev")
+    tab.select_option("#findScope", "src")
+    tab.fill("#findText", "Trial 13_2")
+    expect(tab.locator("#findCount")).to_contain_text("13 页")
+    click("#findClose")
+    click("#btnQA")
+    tab.fill("#qaIn", "请解释试验")
+    click("#qaSend")
+    tab.wait_for_selector(".refChip")
+    expect(tab.locator(".unverified")).to_have_count(1)
+    click(".refChip")
+    active(1)
+    shot("question")
+    click("#btnQA")
+    click("#btnCrop")
+    tab.wait_for_function("curTab().viewport.width===left.clientWidth")
+    b = tab.locator("#L1 .imgwrap").bounding_box()
+    tab.mouse.move(b["x"] + 58, b["y"] + 112)
+    tab.mouse.down()
+    tab.mouse.move(b["x"] + 340, b["y"] + 200, steps=8)
+    tab.mouse.up()
+    click("#sendCrop")
+    expect(tab.locator("#cropAnswer")).to_contain_text("区域解读成功")
+    click("#studyClose")
+    run("full")
+    tab.wait_for_function("curTab().running")
+    click("#btnRun")
+    expect(tab.locator("#btnRun")).to_have_text("继续翻译")
+    click("#btnRun")
+    tab.set_input_files("#pkFile", str(root / "Compare.pdf"))
+    tab.wait_for_function("tabs.length===2 && INFO.name==='Compare.pdf'")
+    assert tab.evaluate("tabs[0].running")
+    click(".endMenu summary")
+    click("#btnCompare")
+    click(".paperChoice input")
+    click("#prepareComparison")
+    click("#qaSend")
+    tab.wait_for_selector(".refChip")
+    expect(tab.locator(".refChip")).to_have_count(2)
+    click(".refChip:last-of-type")
+    tab.wait_for_function("INFO.name==='Paper.pdf'")
+    click("#btnQA")
+    tab.wait_for_function("!curTab().running", timeout=20000)
+    assert tab.evaluate("Object.keys(curTab().translated).length===24")
+    jump(20)
+    click("#R20 .para:nth-of-type(2)")
+    tab.wait_for_timeout(350)
+    shot("translated")
+    click(".endMenu summary")
+    click("#btnTerms")
+    click("#termAuto")
+    click("#termChoices button")
+    click("#termSave")
+    tab.wait_for_selector("#termList button")
+    click("#studyClose")
+    shot("final")
+    click("#tabbar .tab.on .x")
+    tab.wait_for_function("tabs.length===1 && INFO.name==='Compare.pdf'")
+    click(".endMenu summary")
+    click("#btnCloseDoc")
+    tab.wait_for_function("!tabs.length && !INFO")
+    expect(tab.locator("#qaList .refChip")).to_have_count(0)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        api = subprocess.Popen(
+            [
+                os.environ.get("PDFREAD_TEST_PYTHON", sys.executable),
+                str(Path(__file__).with_name("browser_server.py")),
+                folder,
+            ]
+        )
+        try:
+            for _ in range(150):
+                if api.poll() is not None:
+                    raise RuntimeError("server exited")
+                try:
+                    url = "http://127.0.0.1:" + (root / "port").read_text()
+                    with urlopen(url + "/api/docs", timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("server timeout")
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.set_default_timeout(6000)
+                errors = []
+                page.on("pageerror", lambda e: (errors.append(str(e)), print("JS error", e)))
+                page.route(
+                    "**/*",
+                    lambda r: (
+                        r.continue_()
+                        if r.request.url.startswith(url + "/")
+                        and "/api/update/" not in r.request.url
+                        else r.abort()
+                    ),
+                )
+                page.goto(url)
+                try:
+                    check(page, root)
+                    assert not errors, errors
+                finally:
+                    if os.environ.get("PDFREAD_SCREENSHOTS"):
+                        page.screenshot(
+                            path=str(Path(os.environ["PDFREAD_SCREENSHOTS"]) / "last.png")
+                        )
+                    browser.close()
+                print("Playwright reading flow passed")
+        finally:
+            (root / "stop").touch()
+            try:
+                api.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                api.terminate()
+                api.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

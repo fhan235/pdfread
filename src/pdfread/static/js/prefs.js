@@ -205,7 +205,7 @@ function doExport() {
   let count = 0;
   const out = [];
   const failed = right.querySelectorAll(".para.err").length;
-  const incomplete = [...right.querySelectorAll(".skeleton")].filter((el) => !el.textContent.includes("无正文")).length;
+  const incomplete = [...right.querySelectorAll(".skeleton")].filter((el) => !/无正文|按设置跳过/.test(el.textContent)).length;
   if (failed || incomplete) out.push(`注意：此导出不完整，已跳过 ${failed} 个失败段落，另有 ${incomplete} 页未完成。\n`);
   const title = (INFO?.title || INFO?.name || "pdfread")
     .replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
@@ -333,6 +333,7 @@ function cfgModelValue() {
 }
 
 async function saveCfg() {
+  if (tabs.some(t=>t.running) && !confirm("更改翻译模型会停止所有标签的翻译任务，继续？")) return;
   const body = { provider: $("#cfgProvider").value,
                  model: cfgModelValue() };
   const k = $("#cfgKey").value.trim();
@@ -356,6 +357,12 @@ async function saveCfg() {
       if (curTab() === myTab) INFO = d;
       if (myTab) myTab.info = d;
     }
+    // Model settings are global. Invalidate only the translation data, not positions or notes.
+    for (const tab of tabs) {
+      for (const field of ["provider", "model", "ready", "warn"]) tab.info[field] = d[field];
+      if(tab.translated) resetCache(tab);
+    }
+    loadQaModel();
     $("#cfgKey").value = "";
     CFG = await (await fetch("/api/settings")).json();
     syncCfgHint();
@@ -373,7 +380,7 @@ function refreshMeta() {
   syncEreadBtn();
   const tag = INFO.paper_mode ? " · 论文模式" : "";
   $("#docMeta").textContent =
-    `${INFO.pages} 页 · ${(INFO.chars / 10000).toFixed(1)} 万字符待译 · `
+    `${INFO.pages} 页 · ${(INFO.chars / 10000).toFixed(1)} 万字符 · `
     + `${INFO.paras} 段 · ${INFO.provider}/${INFO.model}${tag}`;
   if (!INFO.ready) {
     $("#docMeta").innerHTML +=
@@ -441,7 +448,7 @@ $("#sumPrompt").addEventListener("input", syncSumBadge);
 const PM_BOXES = {
   cbFig: "translate_figtext",
   cbCap: "translate_caption",
-  cbRefs: "skip_refs",
+  cbRefs: "skip_refs", cbAck: "skip_ack", cbAppendix: "skip_appendix",
   cbTab: "skip_tables",
   cbMath: "mask_math",
   cbFold: "fold_formula",
@@ -450,7 +457,7 @@ let PARSE = null;
 
 async function loadParse() {
   try {
-    PARSE = await (await fetch("/api/parse-settings")).json();
+    PARSE = await (await fetch("/api/parse-settings" + (INFO?.doc ? "?doc="+INFO.doc : ""))).json();
   } catch (e) {
     $("#pmHint").textContent = "读取失败：" + e;
     $("#pmHint").className = "hint bad";
@@ -496,32 +503,19 @@ async function saveParse(patch) {
     // 解析结果只允许写回发起时那个标签; 期间切走了就不动当前视图
     const mine = !myDoc || d.info?.doc === myDoc;
     if (d.info && d.info.loaded && mine) {
-      if (myTab) myTab.info = d.info;
-      if (curTab() === myTab) {
-        INFO = d.info;
-        refreshMeta();
-        // 结构变化时清空已有译文, 避免与新解析结果错位
+      if (myTab) {
+        if(curTab()===myTab) snapshotTab();
+        myTab.info=d.info;
         if (d.reloaded) {
-          if (es) { es.close(); es = null; }
-          // 润色流也得停: 否则它会继续往"解析已更新"的右栏里插页面,
-          // 而且按钮一直停在"停止润色"
-          if (esP) { esP.close(); esP = null; }
-          running = false;
-          polishing = false;
-          // 旧润色结果对应的是旧解析, 留着会和新页面错位
-          if (myTab) {
-            myTab.running = false;
-            myTab.view = "pages";
-            myTab.polishedHTML = null;
-          }
-          $("#btnRun").textContent = "开始翻译";
-          $("#btnPolish").textContent = "润色";
-          right.classList.remove("polish-mode");
-          right.innerHTML =
-            `<div class="empty">解析已更新，请重新点击 <b>开始翻译</b></div>`;
-          buildLeft();
-          renderTabs();
+          cancelTask(myTab);
+          initReading(myTab);
+          myTab.visited=false;
         }
+      }
+      if (curTab()===myTab) {
+        INFO=d.info;
+        if(d.reloaded && myTab) restoreTab(myTab);
+        else refreshMeta();
       }
     }
     $("#pmHint").textContent = d.reloaded ? "已重新解析文档" : "已保存";
@@ -540,6 +534,7 @@ for (const [id, key] of Object.entries(PM_BOXES)) {
 }
 
 $("#btnQuit").onclick = async () => {
+  const running = tabs.some(t => t.running);
   if (running && !confirm("翻译正在进行中，确定退出吗？")) return;
   else if (!running && !confirm("确定退出 pdfread 吗？")) return;
 
@@ -628,7 +623,7 @@ function centerLeft() {
    (看起来就是边放大边滚动), 滚动同步还会把它镜像到另一栏。
    因此先记下当前顶部的(页码, 页内比例), 缩放后强制重排并滚回同一锚点,
    抑制窗口挡住后续回弹事件 —— 只放大, 不滚动 */
-function setZoom(v, keepPos) {
+function setZoom(v, keepPos=true) {
   const anchor = keepPos && topPage(left);   // {n, frac}; 无文档/空栏时为 null
   prefs.zoom = Math.min(2.5, Math.max(0.6, Math.round(v * 10) / 10));
   savePrefs();

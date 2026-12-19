@@ -56,6 +56,15 @@ jobs:
       - name: Test frontend handlers
         run: node --test tests/test_frontend.cjs
 
+      - name: Exercise PDF reader in Chromium
+        if: runner.os == 'Linux'
+        env:
+          PDFREAD_TEST_PYTHON: .venv/bin/python
+        run: |
+          python -m pip install playwright==1.60.0
+          python -m playwright install --with-deps chromium
+          python tests/browser.py
+
       - name: Prepare macOS icon
         if: runner.os == 'macOS'
         run: bash scripts/make_macos_icon.sh

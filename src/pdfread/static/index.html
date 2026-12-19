@@ -8,73 +8,56 @@
 <!-- KaTeX 本地自托管(含 woff2 字体), 不访问任何 CDN -->
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
 <link rel="stylesheet" href="/static/style.css" />
+<link rel="stylesheet" href="/static/study.css" />
 </head>
 <body class="light">
 
 <header>
-  <!-- 顶栏按用途分三大块: 系统 / AI 翻译对照 / AI 问答, 退出独占最右。
-       块内再按成套控件分 .grp: 组内不断行, 窗口变窄时整组一起换行,
-       不会把「页 1 – 0」或字号滑块这类成套控件拆散(Mac 窗口常在 1100~1300) -->
-  <div class="blk" id="blkSys" title="系统">
-    <span class="grp">
-      <button id="btnLib" class="ghost" title="文档库：文件夹与标签管理">文库</button>
-      <button id="btnOpen" class="ghost" title="选择或上传 PDF / EPUB / TXT">打开</button>
-    </span>
-    <span class="grp">
-      <label>跳到</label>
-      <input id="jumpTo" type="number" min="1" placeholder="页码"
-             style="width:58px" title="输入页码后回车, 左右栏同时跳转" />
-      <button id="btnToc" class="ghost" title="目录大纲">目录</button>
-      <span class="zoomctl" title="PDF 缩放（Ctrl+滚轮缩放，点百分比复位 100%）">
-        <button id="zoomOut" class="ghost">−</button>
-        <span class="zv" id="zoomVal">100%</span>
-        <button id="zoomIn" class="ghost">＋</button>
-      </span>
-    </span>
-    <span class="grp">
-      <button id="btnTheme" class="ghost" title="切换深色/浅色主题">深色</button>
-      <button id="btnUpdate" class="ghost" title="发现新版本" style="display:none">⬆ 新版</button>
-    </span>
+  <div class="toolSet">
+    <button id="btnLib" class="ghost">文库</button>
+    <button id="btnOpen" class="ghost">打开</button>
   </div>
-
-  <div class="blk" id="blkTr" title="AI 翻译对照">
-    <span class="grp">
-      <label>页</label>
-      <input id="pStart" type="number" min="1" value="1" style="width:54px" />
-      <span class="dash">–</span>
-      <input id="pEnd" type="number" min="0" value="0" style="width:54px"
-             title="0 表示到最后一页(默认全文)" />
-      <button id="btnRun">开始翻译</button>
-    </span>
-    <span class="grp">
-      <button id="btnPolish" class="ghost"
-              title="对已翻译内容做第二遍整体润色，生成行文连续的通读版本（原逐页译文保留）">润色</button>
-      <button id="btnExp" class="ghost" title="导出当前视图内容">导出</button>
-    </span>
-    <span class="grp">
-      <button id="btnSrc" class="ghost" title="显示/隐藏原文对照">原文</button>
-      <button id="btnPane" class="ghost" title="只看 PDF / 恢复译文栏">译文栏: 开</button>
-      <button id="btnSync" class="ghost">同步: 开</button>
-    </span>
-    <span class="grp">
-      <span class="fontctl" title="译文字号">
-        <span class="a sm">A</span>
-        <input id="fontRange" type="range" min="12" max="22" step="0.5" value="15" />
-        <span class="a lg">A</span>
-        <span class="fv" id="fontVal">15</span>
-      </span>
-    </span>
+  <div class="toolSet">
+    <button id="btnToc" class="ghost">目录</button>
+    <input id="jumpTo" type="number" min="1" placeholder="页码" aria-label="跳转页码" />
+    <button id="btnFind" class="ghost" title="查找原文和译文 (⌘/Ctrl + F)">查找</button>
   </div>
-
-  <div class="blk" id="blkQa" title="AI 问答">
-    <span class="grp">
-      <button id="btnQA" class="ghost" title="基于当前文档的 AI 问答">AI 问答</button>
-    </span>
+  <div class="toolSet transActions">
+    <button id="btnRun" title="默认智能翻译当前页和后两页">翻译</button>
+    <details id="runMenu">
+      <summary aria-label="翻译范围" title="翻译范围">▾</summary>
+      <div class="toolMenu">
+        <button data-run="smart">智能翻译 · 随读预载两页</button>
+        <button data-run="page">当前页</button>
+        <button data-run="chapter">当前章节</button>
+        <button data-run="quick">速览 · 摘要、引言和结论</button>
+        <button data-run="full">翻译全文</button>
+        <div class="rangeRow"><input id="pStart" type="number" min="1" value="1" aria-label="起始页"/> 至
+          <input id="pEnd" type="number" min="0" value="0" title="0 表示末页" aria-label="结束页"/>
+          <button data-run="range">翻译范围</button></div>
+      </div>
+    </details>
   </div>
-
+  <details><summary>阅读</summary><div class="toolMenu">
+    <button id="btnPane">译文栏</button><button id="btnSrc">展开 / 收起段落原文</button>
+    <button id="btnSync">同步滚动 · 开</button>
+    <span class="zoomctl"><button id="zoomOut">−</button><span class="zv" id="zoomVal">100%</span><button id="zoomIn">＋</button></span>
+    <label class="fontctl">译文字号<input id="fontRange" type="range" min="12" max="22" step="0.5" value="15"/><span id="fontVal">15</span></label>
+    <button id="btnTheme" title="切换主题">浅色</button>
+  </div></details>
   <span class="spacer"></span>
-  <button id="btnCfg" class="ghost" title="翻译服务与密钥">设置</button>
-  <button id="btnQuit" class="ghost quit" title="退出应用">退出</button>
+  <button class="ghost" id="btnQA">问答</button>
+  <button class="ghost" id="btnNotes" hidden>摘录</button>
+  <button class="ghost" id="btnCrop" hidden>框选解读</button>
+  <details class="endMenu"><summary>更多</summary><div class="toolMenu">
+    <button id="btnTerms" hidden>术语表</button><button id="btnCompare" hidden>多篇对比</button>
+    <button id="btnCode" hidden>论文与代码对照</button>
+    <button id="btnExp">导出译文</button><button id="btnPolish">全文润色</button>
+    <button id="btnCloseDoc" hidden>关闭当前文档</button>
+    <button id="btnQuit">退出应用</button>
+  </div></details>
+  <button id="btnUpdate" class="ghost" style="display:none">新版</button>
+  <button id="btnCfg" class="ghost" title="阅读、模型和系统设置" aria-label="设置">⚙</button>
 </header>
 
 <div id="docbar">
@@ -112,6 +95,13 @@
 <div id="bar"><div></div></div>
 <div id="runStatus" role="status" style="padding:0 16px;color:var(--dim)"></div>
 
+<div id="findBar" hidden>
+  <input id="findText" type="search" placeholder="查找文中内容" aria-label="查找关键词"/>
+  <select id="findScope" aria-label="查找范围"><option value="all">全部</option><option value="src">原文</option><option value="dst">译文</option></select>
+  <span id="findCount" role="status"></span><button id="findPrev" class="ghost" aria-label="上一处">↑</button>
+  <button id="findNext" class="ghost" aria-label="下一处">↓</button><button id="findClose" class="ghost">关闭</button>
+  <div id="findPreview"></div>
+</div>
 <div id="bodywrap">
 
 <div id="libView">
@@ -184,13 +174,31 @@
     <select id="qaModelSel" title="问答/速读使用的模型，默认与翻译模型一致"></select>
     <input id="qaModel" placeholder="自定义模型名" style="display:none"
            title="输入自定义模型名，失焦自动保存" />
+    <details id="codeTools"><summary>论文与代码</summary>
+    <div class="qaCode">
     <label id="qaAgentWrap" title="开启后可联网查阅 GitHub 仓库与网页，耗时和花费会明显增加">
       <input type="checkbox" id="qaAgent" /> 联网查阅
     </label>
     <label id="qaAutoWrap" title="不再逐条询问外部网页访问；检测到疑似外泄文档内容时仍会弹窗">
       <input type="checkbox" id="qaAuto" /> 免询问
     </label>
+    <input id="repoName" placeholder="GitHub 用户名/仓库名" aria-label="GitHub 仓库"/>
+    <select id="codePreset" aria-label="代码对照问题">
+      <option>定位论文损失函数对应的源文件和实现行号</option>
+      <option>核对论文网络结构与代码实现</option>
+      <option>核对训练参数和论文描述的差异</option>
+    </select><button id="codeDraft" class="ghost">填入问题</button>
+    </div></details>
     <button id="btnSum" class="ghost" title="生成全文的结构化速读摘要（缓存，重开免费）">✦ 速读摘要</button>
+  </div>
+  <div class="qaScopeRow">
+    <select id="qaScope" aria-label="问答范围">
+      <option value="document">全篇检索</option><option value="page">当前页</option>
+      <option value="chapter">当前章节</option><option value="selection">选中文字</option>
+      <option value="compare">多篇对比</option>
+    </select>
+    <button id="qaPapers" class="ghost" hidden>选择论文</button>
+    <span id="qaCoverage"></span>
   </div>
   <div id="qaHint"></div>
   <div id="qaList"></div>
@@ -206,8 +214,8 @@
 
 </div><!-- /#bodywrap -->
 
-<div id="hlPop"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlDel" class="ghost">删除划线</button></div>
-<div id="hlConfirm"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlOk">划线</button><button id="hlTr" class="ghost">翻译</button><button id="hlCopy" class="ghost">复制</button></div>
+<div id="hlPop"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlNote" class="ghost">笔记</button><button id="hlDel" class="ghost">删除划线</button></div>
+<div id="hlConfirm"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlOk">划线</button><button id="hlTr" class="ghost">翻译</button><button id="hlAsk" class="ghost">追问</button><button id="hlTerm" class="ghost">术语</button><button id="hlCopy" class="ghost">复制</button></div>
 
 <div id="agentAsk" hidden>
   <div class="box">
@@ -224,6 +232,14 @@
   </div>
 </div>
 <div id="trPop"></div>
+<div id="anchorTools" hidden><button id="lockPara">锁定</button>
+  <button id="retranslate">重译</button><button id="formal">学术翻译</button>
+  <button id="explain">解释</button><button id="clipPara">摘录</button><button id="dismissPara" aria-label="取消选段">×</button>
+</div>
+<dialog id="studyDialog">
+  <div class="studyTitle"><strong id="studyTitle"></strong><button class="ghost" id="studyClose">关闭</button></div>
+  <div id="studyBody"></div><div id="studyStatus" role="status"></div>
+</dialog>
 <button id="linkBack" title="回到跳转前的位置（Alt+← 或鼠标侧键）">← 返回</button>
 
 <div id="picker">
@@ -398,7 +414,9 @@
         <label class="chk"><input type="checkbox" id="cbCap" />
           翻译图表标题（Figure / Table 说明）</label>
         <label class="chk"><input type="checkbox" id="cbRefs" />
-          跳过参考文献 / 致谢 / 附录</label>
+          不翻译参考文献</label>
+        <label class="chk"><input type="checkbox" id="cbAck" /> 不翻译致谢</label>
+        <label class="chk"><input type="checkbox" id="cbAppendix" /> 不翻译附录和补充材料</label>
         <label class="chk"><input type="checkbox" id="cbTab" />
           跳过纯数据表格行</label>
         <label class="chk"><input type="checkbox" id="cbMath" />
@@ -474,6 +492,8 @@
 <script src="/static/js/state.js"></script>
 <script src="/static/js/tabs.js"></script>
 <script src="/static/js/pages.js"></script>
+<script src="/static/js/tasks.js"></script>
+<script src="/static/js/study.js"></script>
 <script src="/static/js/library.js"></script>
 <script src="/static/js/highlight.js"></script>
 <script src="/static/js/links.js"></script>
@@ -485,6 +505,8 @@
 <script src="/static/js/prefs.js"></script>
 <!-- 版本更新: 依赖 prefs 的 prefs/savePrefs, 故排在其后 -->
 <script src="/static/js/update.js"></script>
+<script src="/static/js/notebook.js"></script>
+<script src="/static/js/research.js"></script>
 <!-- 启动序列必须是最后一个: 它要调用前面所有模块 -->
 <script src="/static/js/boot.js"></script>
 </body>
