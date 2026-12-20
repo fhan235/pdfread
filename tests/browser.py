@@ -31,6 +31,29 @@ def check(tab, root):
         click("#runMenu summary")
         click(f"[data-run='{mode}']")
 
+    def toggle_translation():
+        click("header details:has(#btnPane) summary")
+        click("#btnPane")
+        tab.wait_for_function("curTab().viewport?.width === left.clientWidth")
+
+    def source_point(page):
+        # Use extracted line bounds since the PDF text layer consists of SVG paths.
+        return tab.evaluate("""page => {
+          const wrap=document.querySelector('#L'+page+' .imgwrap').getBoundingClientRect();
+          const [w,h]=INFO.sizes[page-1];
+          const [,x,y,x1,y1]=curTab().anchors[page+'-1'].rects[0];
+          return [wrap.x+(x+x1)*wrap.width/(2*w),wrap.y+(y+y1)*wrap.height/(2*h)];
+        }""", page)
+
+    def check_inactive(page):
+        point = source_point(page)
+        tab.mouse.move(*point)
+        expect(tab.locator(".alignedBox, #right .aligned")).to_have_count(0)
+        tab.mouse.click(*point)
+        expect(tab.locator(".alignedBox, #right .aligned")).to_have_count(0)
+        expect(tab.locator("#anchorTools")).to_be_hidden()
+        assert tab.evaluate("!curTab().locked")
+
     tab.wait_for_function("!!curTab()?.index")
     shot("start")
     click("#L1 .plink")
@@ -56,12 +79,35 @@ def check(tab, root):
     active(20)
     click("#btnQA")
     active(20)
+    tab.wait_for_function("curTab().viewport?.width === left.clientWidth")
+    check_inactive(20)
     run("page")
     tab.wait_for_selector("#R20 .para")
     active(20)
+    jump(19)
+    active(19)
+    check_inactive(19)
+    jump(20)
+    active(20)
+    # Simulate a failed paragraph among successful translations without changing the cache.
+    tab.evaluate("""() => renderPage(20, curTab().translated[20].map(p =>
+      p.idx === 1 ? {...p, status: 'failed', dst: '译文不可用'} : p
+    ))""")
+    check_inactive(20)
+    click("#R20 .para.err")
+    expect(tab.locator(".alignedBox, #right .aligned")).to_have_count(0)
+    expect(tab.locator("#anchorTools")).to_be_hidden()
     tab.reload()
     tab.wait_for_selector("#R20 .para")
     active(20)
+    click("#R20 .para")
+    tab.wait_for_selector("#L20 .alignedBox")
+    toggle_translation()
+    expect(tab.locator("#right")).to_be_hidden()
+    check_inactive(20)
+    toggle_translation()
+    expect(tab.locator("#right")).to_be_visible()
+    expect(tab.locator(".alignedBox")).to_have_count(0)
     click("#R20 .para")
     tab.wait_for_selector("#L20 .alignedBox")
     click("#explain")
@@ -76,13 +122,9 @@ def check(tab, root):
     assert tab.evaluate("!curTab().translated[24]")
     click("#btnRun")
     jump(20)
-    # The PDF text layer is SVG paths. Use extracted line bounds to exercise left-to-right alignment.
-    point = tab.evaluate("""() => {
-      const wrap=document.querySelector('#L20 .imgwrap').getBoundingClientRect();
-      const [w,h]=INFO.sizes[19];
-      const [,x,y,x1,y1]=curTab().anchors['20-1'].rects[0];
-      return [wrap.x+(x+x1)*wrap.width/(2*w),wrap.y+(y+y1)*wrap.height/(2*h)];
-    }""")
+    point = source_point(20)
+    tab.mouse.move(*point)
+    expect(tab.locator("#L20 .alignedBox").first).to_be_visible()
     tab.mouse.click(*point)
     expect(tab.locator('#R20 [data-anchor="20-1"]')).to_have_class(re.compile("aligned"))
     click("#dismissPara")
@@ -113,6 +155,8 @@ def check(tab, root):
     tab.select_option("#findScope", "src")
     tab.fill("#findText", "Trial 13_2")
     expect(tab.locator("#findCount")).to_contain_text("13 页")
+    active(13)
+    expect(tab.locator(".alignedBox")).to_have_count(0)
     click("#findClose")
     click("#btnQA")
     tab.fill("#qaIn", "请解释试验")

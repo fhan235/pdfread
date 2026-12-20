@@ -142,6 +142,7 @@ function applyPrefs() {
   m.classList.toggle("stacked", prefs.layout === "stack");
   m.classList.toggle("tronly", prefs.layout === "tronly");
   m.classList.toggle("pdfonly", prefs.layout === "pdfonly");
+  if (prefs.layout === "pdfonly") refreshAnchor(curTab());
   const bp = $("#btnPane");
   if (bp) {
     bp.textContent = prefs.layout === "pdfonly" ? "译文栏: 关" : "译文栏: 开";

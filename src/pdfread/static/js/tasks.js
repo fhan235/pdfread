@@ -117,21 +117,21 @@ function drawTranslations(t) {
   if (!t.job && !t.pending.length && !Object.keys(t.translated).length && t.view !== "polished") {
     if (t.info.fmt !== "pdf") {
       right.innerHTML = '<div class="empty">选择页码范围后开始翻译</div>';
-      return;
-    }
-    right.innerHTML = `<div class="readerStart"><h3>从第 ${focus} 页开始</h3>
+    } else {
+      right.innerHTML = `<div class="readerStart"><h3>从第 ${focus} 页开始</h3>
       <p>${t.info.ready ? "智能翻译会预读后两页，随阅读继续。" : "可以先读原文，翻译前请配置模型。"}</p>
       <button data-mode="smart">智能翻译</button>
       <button class="ghost" data-mode="page">只翻当前页</button>
       <button class="ghost" data-mode="quick">速览论文</button></div>`;
-    return;
+    }
+  } else {
+    right.innerHTML = rangePages(1, t.info.pages)
+      .map((n) => `<div class="pg" id="R${n}"></div>`)
+      .join("");
+    for (let n = 1; n <= t.info.pages; n++) renderOne(t, n);
+    alignRight(focus);
   }
-  right.innerHTML = rangePages(1, t.info.pages)
-    .map((n) => `<div class="pg" id="R${n}"></div>`)
-    .join("");
-  for (let n = 1; n <= t.info.pages; n++) renderOne(t, n);
-  alignRight(focus);
-  if (t.locked) paintAnchor(t.locked, true);
+  refreshAnchor(t);
 }
 function alignRight(n) {
   const box = document.getElementById("R" + n);
@@ -216,7 +216,7 @@ function startPages(t, numbers, focus, polish = false) {
     if (t === curTab()) {
       const top = topPage(right);
       renderOne(t, d.page);
-      if (t.locked?.startsWith(d.page + "-")) paintAnchor(t.locked, true);
+      if (t.hoverKey?.startsWith(d.page + "-") || t.selection?.page === d.page) refreshAnchor(t);
       if (top?.n && d.page < top.n) {
         suppress.right = performance.now() + 300;
         scrollPaneTo(right, document.getElementById("R" + top.n), top.frac, 0);

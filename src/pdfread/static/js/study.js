@@ -27,7 +27,6 @@ function updateStudy(t) {
   if (t) {
     $("#anchorTools").dataset.doc = t.id;
     if (t.locked && t.anchors?.[t.locked]) {
-      paintAnchor(t.locked, true);
       $("#lockPara").textContent = "解锁";
       $("#anchorTools").hidden = !pdf || !$("#findBar").hidden;
     }
@@ -40,20 +39,36 @@ function updateStudy(t) {
 function pickedLine(e) {
   const t = curTab(),
     wrap = e.target.closest(".imgwrap");
-  if (!wrap || !t?.lineMap || e.target.closest(".plink,.hl")) return;
+  if (!wrap || !t?.lineMap || !right.clientWidth || e.target.closest(".plink,.hl")) return;
   const n = +wrap.closest(".pg").id.slice(1);
   const { x, y } = pagePoint(wrap, n, e, t.info.sizes);
   return t.lineMap[n]?.find(({ r }) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])?.key;
 }
-function paintAnchor(key, stick = false) {
+// 只认当前视图里实际显示的成功译文，其他页的缓存和翻译失败提示都不算。
+function pairedParagraph(key) {
+  if (!key || !right.clientWidth || !right.clientHeight) return null;
+  const page = document.getElementById("R" + key.split("-")[0]);
+  const paragraph = page?.querySelector(`.para[data-anchor="${key}"]:not(.err)`);
+  return paragraph?.querySelector(".dst")?.textContent.trim() ? paragraph : null;
+}
+function refreshAnchor(t) {
+  if (!t || t !== curTab()) return;
+  const s = t.selection;
+  // 拖选文字的问答选区没有段落编号，关闭译文栏时保留它。
+  if (s?.idx != null && !pairedParagraph(s.page + "-" + s.idx)) return unpick();
+  if (t.locked || t.hoverKey) paintAnchor(t.locked || null, true);
+}
+function paintAnchor(key = null, stick = false) {
   const t = curTab();
   if (!t || (t.locked && !stick)) return;
   if (t.hoverKey === key && !stick) return;
-  t.hoverKey = key;
+  const paragraph = pairedParagraph(key);
+  if (!paragraph && !t.hoverKey && !stick) return;
+  t.hoverKey = paragraph ? key : null;
   left.querySelectorAll(".alignedBox").forEach((el) => el.remove());
   right.querySelectorAll(".aligned").forEach((el) => el.classList.remove("aligned"));
   const item = t.anchors?.[key];
-  if (!item) return;
+  if (!paragraph || !item) return;
   for (const [page, x, y, x1, y1] of item.rects || []) {
     const wrap = $("#L" + page + " .imgwrap");
     if (!wrap) continue;
@@ -68,7 +83,7 @@ function paintAnchor(key, stick = false) {
     });
     wrap.appendChild(div);
   }
-  right.querySelector(`[data-anchor="${key}"]`)?.classList.add("aligned");
+  paragraph.classList.add("aligned");
 }
 function focusAnchor(key, from = "both", remember = false) {
   const t = curTab(),
@@ -76,7 +91,12 @@ function focusAnchor(key, from = "both", remember = false) {
   if (!p) return;
   const [page, idx] = key.split("-").map(Number);
   const box = p.rects?.[0];
-  const paragraph = right.querySelector('[data-anchor="' + key + '"]');
+  const paragraph = pairedParagraph(key);
+  // 搜索和引用仍可跳到未译原文，普通点击不滚动、不锁定。
+  if (!paragraph && from !== "both") {
+    if (t.selection?.idx != null) unpick();
+    return;
+  }
   // Align the counterpart with the selected line, keeping the page header in view
   // when the matching passage is near the top of its page.
   const margin = (pane, el, pg, desired, delta = 0) => {
@@ -120,6 +140,10 @@ function focusAnchor(key, from = "both", remember = false) {
     }
   }
   rememberViewport(t);
+  if (!paragraph) {
+    if (!remember && box) flashTarget(box[0], box[2] / t.info.sizes[box[0] - 1][1]);
+    return unpick();
+  }
   t.selection = { page, idx, text: p.src };
   if (t.scope === "selection") $("#qaCoverage").textContent = p.src.slice(0, 36);
   t.locked = key;
