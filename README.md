@@ -128,6 +128,7 @@ python tests/browser.py
 # 在目标系统上打包
 python -m pip install -e '.[build]'
 pyinstaller --noconfirm pdfread.spec
+python tests/frozen.py
 ```
 
 前端测试使用 Node 22。也可用 `uv sync --locked --extra test --extra build` 安装锁定依赖。详细模块和测试说明见 [架构索引](ARCHITECTURE.md)，本次变更见 [版本记录](CHANGELOG.md)。

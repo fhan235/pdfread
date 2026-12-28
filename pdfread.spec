@@ -4,19 +4,14 @@
 #   pyinstaller pdfread.spec
 #
 # 产物:
-#   Windows  dist/pdfread.exe
+#   Windows  dist/pdfread/pdfread.exe
 #   macOS    dist/pdfread.app
 #   Linux    dist/pdfread
 
-import importlib.util
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import (
-    collect_data_files,
-    collect_dynamic_libs,
-    collect_submodules,
-)
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 BASE = Path(SPECPATH)
 IS_MAC = sys.platform == "darwin"
@@ -24,11 +19,10 @@ IS_WIN = sys.platform == "win32"
 
 # 前端资源必须打进去, 运行时通过 sys._MEIPASS 定位
 datas = [(str(BASE / "src" / "pdfread" / "static"), "pdfread/static")]
-# 窗口/任务栏图标(运行时按平台取 ico/png)
-datas += [(str(BASE / "assets" / "icon.ico"), "assets"),
-          (str(BASE / "assets" / "icon.png"), "assets")]
-# pywebview 的 js 资产与平台后端
-datas += collect_data_files("webview")
+# PNG 兼作网页图标。pywebview 自带的 hook 会收集 JS 和 Windows 所需的 DLL。
+datas += [(str(BASE / "assets" / "icon.png"), "assets")]
+if IS_WIN:
+    datas += [(str(BASE / "assets" / "icon.ico"), "assets")]
 datas += [(str(BASE / "CHANGELOG.md"), "pdfread")]
 
 # PyMuPDF 带 C 扩展, 显式收集其动态库
@@ -48,13 +42,10 @@ hiddenimports = [
     "uvicorn.protocols.websockets.auto",
     "uvicorn.lifespan.on",
     "multipart",
+    "_cffi_backend",  # PyNaCl 的原生扩展在运行时加载
 ]
-# pywebview 各平台后端(winforms/cocoa/gtk/qt), 全部收集
-hiddenimports += collect_submodules("webview")
-# Windows 的 EdgeChromium 后端依赖 pythonnet, 仅在可导入时收集
-for mod in ("clr", "clr_loader", "pythonnet"):
-    if importlib.util.find_spec(mod) is not None:
-        hiddenimports.append(mod)
+if IS_WIN:
+    hiddenimports += ["clr", "clr_loader", "pythonnet"]
 # EPUB 解析(惰性导入, 显式声明确保打入包内)
 hiddenimports += ["bs4", "soupsieve", "pdfread.epub"]
 # macOS: 隐藏子进程 Dock 图标所需的 pyobjc 框架
@@ -63,10 +54,21 @@ if IS_MAC:
 
 # 剔除无用大件, 显著减小体积
 excludes = [
-    "tkinter.test", "test", "unittest", "pydoc_data",
+    "tkinter", "_tkinter", "test", "unittest", "pydoc_data",
+    "pytest", "_pytest", "pygments", "PyInstaller",
+    # pywebview 的可选 HTTPS 服务也会探测 cryptography；阅读器使用本地 HTTP。
+    "cryptography", "webview.platforms.android",
     "numpy", "pandas", "matplotlib", "scipy", "PIL",
     "IPython", "notebook", "setuptools", "pip",
 ]
+
+if not IS_WIN:
+    excludes += ["webview.platforms." + name for name in
+                 ("win32", "winforms", "edgechromium", "mshtml", "cef")]
+if not IS_MAC:
+    excludes.append("webview.platforms.cocoa")
+if IS_MAC or IS_WIN:
+    excludes += ["webview.platforms.gtk", "webview.platforms.qt"]
 
 a = Analysis(
     [str(BASE / "launcher.py")],
@@ -116,7 +118,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=False,
+    strip=sys.platform == "linux",
     upx=False,
     upx_exclude=[],
     name="pdfread",
@@ -131,8 +133,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "pdfread",
             "CFBundleDisplayName": "PDF 对照阅读器",
-            "CFBundleShortVersionString": "1.6.0",
-            "CFBundleVersion": "1.6.0",
+            "CFBundleShortVersionString": "1.6.1",
+            "CFBundleVersion": "1.6.1",
             "NSHighResolutionCapable": True,
             # 后台服务型应用, 不在 Dock 常驻图标可改为 True
             "LSBackgroundOnly": False,

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from nacl.signing import VerifyKey
 from pdfread import release, server, updater, manifest, update_download
 from pdfread.api import updates
 
@@ -143,7 +144,7 @@ class _DLClient:
 
 def _use(monkeypatch, fake):
     key = Ed25519PrivateKey.generate()
-    monkeypatch.setattr(manifest, "PUBLIC_KEY", key.public_key())
+    monkeypatch.setattr(manifest, "PUBLIC_KEY", VerifyKey(key.public_key().public_bytes_raw()))
     if fake.sums is not None:
         payload = dict(
             schema=1,
@@ -717,7 +718,7 @@ def test_release_generator_and_pinned_manifest(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[1]
     generate = run_path(str(root / "scripts" / "sign_release.py"))["generate"]
     key = Ed25519PrivateKey.generate()
-    monkeypatch.setattr(manifest, "PUBLIC_KEY", key.public_key())
+    monkeypatch.setattr(manifest, "PUBLIC_KEY", VerifyKey(key.public_key().public_bytes_raw()))
     changes = (root / "CHANGELOG.md").read_text("utf8")
     with pytest.raises(ValueError):
         generate(tmp_path, __version__, changes, key)
@@ -728,7 +729,8 @@ def test_release_generator_and_pinned_manifest(tmp_path, monkeypatch):
     generate(tmp_path, __version__, changes, key)
     signed = json.loads((tmp_path / "update.json").read_bytes())
     assert signed["payload"]["history"][0]["version"] == __version__
-    assert "后台下载" in signed["payload"]["history"][0]["notes"]
+    latest = changes.split("\n## ")[1].split("\n", 1)[1].strip()
+    assert signed["payload"]["history"][0]["notes"] == latest[:4000]
     for name in manifest.ASSETS.values():
         entry = manifest.verify(signed, __version__, name)
         assert entry["sha256"] == hashlib.sha256(name.encode()).hexdigest()

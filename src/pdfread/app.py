@@ -74,17 +74,29 @@ def _open_window(url: str) -> None:
 def _alert(title: str, msg: str) -> None:
     """尽力用系统弹窗提示错误, 失败则退回标准错误输出。"""
     try:
-        import tkinter as tk
-        from tkinter import messagebox
+        if sys.platform == "win32":
+            import ctypes
 
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror(title, msg)
-        root.destroy()
-        return
+            ctypes.windll.user32.MessageBoxW(None, msg, title, 0x10)
+        elif sys.platform == "darwin":
+            from AppKit import NSAlert, NSApplication
+
+            NSApplication.sharedApplication()
+            alert = NSAlert.alloc().init()
+            alert.setMessageText_(title)
+            alert.setInformativeText_(msg)
+            alert.runModal()
+        else:
+            import shutil
+            import subprocess
+
+            if shutil.which("zenity"):
+                cmd = ["zenity", "--error", "--no-markup", "--title", title, "--text", msg]
+            else:
+                cmd = ["kdialog", "--title", title, "--error", msg]
+            subprocess.run(cmd, check=True)
     except Exception:
-        pass
-    print(f"{title}: {msg}", file=sys.stderr)
+        print(f"{title}: {msg}", file=sys.stderr)
 
 
 def _ensure_console_streams() -> None:

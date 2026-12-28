@@ -18,6 +18,25 @@ permissions:
   contents: read
 
 jobs:
+  # 原子推送 main 和版本标签时，由标签工作流执行同一提交的三平台检查。
+  branch:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      duplicate: ${{ steps.check.outputs.duplicate }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=push&head_sha=$GITHUB_SHA" \
+              --jq '.workflow_runs[] | select(.conclusion == null or .conclusion == "success") | .head_branch' \
+              | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "duplicate=true" >> "$GITHUB_OUTPUT"
+          fi
+
   draft:
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.finalize)
     permissions:
@@ -42,8 +61,10 @@ jobs:
           fi
 
   build:
-    needs: draft
-    if: "!cancelled() && !inputs.finalize && needs.draft.result != 'failure'"
+    needs: [draft, branch]
+    if: >-
+      !cancelled() && !inputs.finalize && needs.draft.result != 'failure' &&
+      needs.branch.outputs.duplicate != 'true'
     permissions:
       contents: write
     strategy:
@@ -76,32 +97,43 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: release-${{ github.ref }}
     steps:
+      - name: Check signing mode
+        id: mode
+        env:
+          PDFREAD_SIGNING_KEY: ${{ secrets.PDFREAD_SIGNING_KEY }}
+        run: |
+          if [ -n "$PDFREAD_SIGNING_KEY" ]; then
+            echo "online=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Draft ready for offline signing. See docs/releases.md."
+          fi
       - uses: actions/checkout@v5
+        if: steps.mode.outputs.online == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
+        if: steps.mode.outputs.online == 'true'
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
+        if: steps.mode.outputs.online == 'true'
         with:
           version: "0.12.15"
       - name: Collect final draft assets
+        if: steps.mode.outputs.online == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
           gh release download "$GITHUB_REF_NAME" --pattern 'pdfread-*' --dir artifacts
-          uv sync --locked
+          uv sync --locked --extra sign
       - name: Verify version, sign manifest and generate legacy checksums
+        if: steps.mode.outputs.online == 'true'
         id: sign
         env:
           PDFREAD_SIGNING_KEY: ${{ secrets.PDFREAD_SIGNING_KEY }}
         run: |
-          if [ -z "$PDFREAD_SIGNING_KEY" ]; then
-            echo "::notice::Draft ready for offline signing. See docs/releases.md."
-            exit 0
-          fi
-          uv run --locked scripts/sign_release.py artifacts "$GITHUB_REF_NAME"
+          uv run --no-sync scripts/sign_release.py artifacts "$GITHUB_REF_NAME"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Publish only when all remote digests match
         if: steps.sign.outputs.signed == 'true'

@@ -4,13 +4,11 @@ import base64
 import json
 import re
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from nacl.exceptions import BadSignatureError
+from nacl.signing import VerifyKey
 
-PUBLIC_KEY = load_pem_public_key(b"""-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAcdkJ2jV1q/tCFH09ceojDyQFe93dydMIIA4FhzqnHUw=
------END PUBLIC KEY-----
-""")
+# Raw Ed25519 public key, identical to the key pinned in v1.6.0.
+PUBLIC_KEY = VerifyKey(base64.b64decode("cdkJ2jV1q/tCFH09ceojDyQFe93dydMIIA4FhzqnHUw="))
 
 ASSETS = {
     "macos-arm64": "pdfread-macos-arm64.dmg",
@@ -30,7 +28,7 @@ def verify(envelope: dict, version: str, name: str) -> dict:
     """Only accept the pinned version, exact filename, signed size and digest."""
     try:
         payload = envelope["payload"]
-        PUBLIC_KEY.verify(base64.b64decode(envelope["signature"], validate=True), canonical(payload))
+        PUBLIC_KEY.verify(canonical(payload), base64.b64decode(envelope["signature"], validate=True))
         if (
             payload["schema"] != 1
             or payload["version"] != version
@@ -47,5 +45,5 @@ def verify(envelope: dict, version: str, name: str) -> dict:
         ):
             raise ValueError
         return asset
-    except (InvalidSignature, KeyError, TypeError, ValueError, StopIteration, AttributeError):
+    except (BadSignatureError, KeyError, TypeError, ValueError, StopIteration, AttributeError):
         raise ValueError("更新清单签名、版本或平台校验失败，已停止更新") from None
