@@ -431,6 +431,29 @@ test('clicking a tab in shelf mode exits shelf', () => {
   assert.equal(run('activeTab'), 'a');
 });
 
+test('PDF zoom clamps at both limits and resets the slider and buttons', () => {
+  const { element, run } = setup();
+  element('#left').children = [];
+  run('setZoom(7)');
+  assert.equal(element('#zoomVal').textContent, '500%');
+  assert.equal(element('#zoomIn').disabled, true);
+  run('setZoom(0.1)');
+  assert.equal(element('#zoomVal').textContent, '60%');
+  assert.equal(element('#zoomOut').disabled, true);
+  element('#zoomVal').onclick();
+  assert.equal(run('prefs.zoom'), 1);
+  assert.equal(Number(element('#zoomRange').value), 100);
+  assert.equal(element('#zoomOut').disabled || element('#zoomIn').disabled, false);
+});
+
+test('fullscreen menu uses the desktop window when the native bridge is available', async () => {
+  const { context, element } = setup();
+  let toggles = 0;
+  context.window.pywebview = { api: { toggle_fullscreen() { toggles++; } } };
+  await element('#btnFullscreen').onclick();
+  assert.equal(toggles, 1);
+});
+
 test('ctrl+wheel zoom keeps the reading position without scrolling', () => {
   const { context, element, run } = setup();
   const wheel = context.window._on && context.window._on.wheel;

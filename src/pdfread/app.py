@@ -195,7 +195,7 @@ def _run_native_window(url: str) -> bool:
                 kwargs["icon"] = str(icon)   # start(icon=) 仅 GTK/QT 支持
         except Exception:
             pass
-        webview.create_window(
+        window = webview.create_window(
             "pdfread",
             url,
             width=1440,
@@ -203,6 +203,11 @@ def _run_native_window(url: str) -> bool:
             min_size=(960, 600),
             text_select=True,
         )
+
+        def toggle_fullscreen():
+            window.toggle_fullscreen()
+
+        window.expose(toggle_fullscreen)
         if sys.platform == "win32":
             # pywebview 不支持 Windows 窗口图标, 用 Win32 后台设置
             threading.Thread(target=_set_window_icon_win32, daemon=True).start()

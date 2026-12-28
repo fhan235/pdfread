@@ -156,10 +156,7 @@ function applyPrefs() {
   if (fr) fr.value = prefs.font;
   const fv = $("#fontVal");
   if (fv) fv.textContent = prefs.font;
-  const lw = $("#left");
-  if (lw) lw.style.setProperty("--zoom", prefs.zoom || 1);
-  const zv = $("#zoomVal");
-  if (zv) zv.textContent = Math.round((prefs.zoom || 1) * 100) + "%";
+  applyZoom();
   syncSeg("segTheme", prefs.theme);
   if (customTheme) syncThemeGrid();
   syncSeg("segFont", prefs.font);
@@ -612,7 +609,16 @@ $("#efontCustom").addEventListener("change", (e) => {
   applyPrefs();
 });
 
-/* PDF 缩放(60%–250%): 放大后按新宽度重取高清图; 划线按百分比定位, 不错位 */
+/* SVG 与标注共用同一个缩放容器，无需重新请求页面。 */
+function applyZoom() {
+  const percent = Math.round(prefs.zoom * 100);
+  left.style.setProperty("--zoom", prefs.zoom);
+  $("#zoomRange").value = percent;
+  $("#zoomVal").textContent = percent + "%";
+  $("#zoomOut").disabled = percent <= 60;
+  $("#zoomIn").disabled = percent >= 500;
+}
+
 /* 放大超出栏宽时 margin:auto 会失效(内容贴左溢出), 需要把横向滚动位置置中 */
 function centerLeft() {
   if (left.scrollWidth > left.clientWidth) {
@@ -620,26 +626,31 @@ function centerLeft() {
   }
 }
 
-/* keepPos(滚轮缩放): 缩放改变版面高度, 浏览器会自动挪动 scrollTop 保持锚点
-   (看起来就是边放大边滚动), 滚动同步还会把它镜像到另一栏。
-   因此先记下当前顶部的(页码, 页内比例), 缩放后强制重排并滚回同一锚点,
-   抑制窗口挡住后续回弹事件 —— 只放大, 不滚动 */
-function setZoom(v, keepPos=true) {
-  const anchor = keepPos && topPage(left);   // {n, frac}; 无文档/空栏时为 null
-  prefs.zoom = Math.min(2.5, Math.max(0.6, Math.round(v * 10) / 10));
+function setZoom(v, pointer) {
+  const zoom = Math.min(5, Math.max(0.6, Math.round(v * 10) / 10));
+  if (prefs.zoom === zoom) return;
+  const wrap = pointer?.target.closest?.(".imgwrap");
+  const before = wrap?.getBoundingClientRect();
+  const anchor = topPage(left);
+  prefs.zoom = zoom;
   savePrefs();
-  applyPrefs();
-  if (anchor && anchor.n) {
+  applyZoom();
+  if (anchor) holdSync(anchor.n);
+  if (before?.width && before.height) {
+    // 以光标下的图表位置为中心，重排后补偿该点的水平和垂直位移。
+    const x = (pointer.clientX - before.left) / before.width;
+    const y = (pointer.clientY - before.top) / before.height;
+    const after = wrap.getBoundingClientRect();
+    left.scrollLeft += after.left + x * after.width - pointer.clientX;
+    left.scrollTop += after.top + y * after.height - pointer.clientY;
+  } else if (anchor) {
+    // 菜单缩放保持当前页和页内阅读进度。
     const el = document.getElementById("L" + anchor.n);
-    if (el) {
-      // 读 offsetTop/offsetHeight 即强制完成重排, 拿到新缩放下的几何
-      suppress.left = suppress.right = performance.now() + 400;
-      lastTop.left = lastTop.right = anchor.n;
-      left.scrollTop = el.offsetTop + Math.max(0, anchor.frac) * el.offsetHeight;
-    }
+    if (el) left.scrollTop = el.offsetTop + Math.max(0, anchor.frac) * el.offsetHeight;
+    centerLeft();
   }
-  setTimeout(() => centerLeft(), 60);   // SVG 矢量图无需重取, 只需居中
 }
+$("#zoomRange").oninput = (e) => setZoom(Number(e.target.value) / 100);
 $("#zoomIn").onclick = () => setZoom((prefs.zoom || 1) + 0.1);
 $("#zoomOut").onclick = () => setZoom((prefs.zoom || 1) - 0.1);
 $("#zoomVal").onclick = () => setZoom(1);
@@ -658,7 +669,7 @@ window.addEventListener("wheel", (e) => {
     step += wheelAcc < 0 ? 0.1 : -0.1;
     wheelAcc += wheelAcc < 0 ? 50 : -50;
   }
-  if (step) setZoom((prefs.zoom || 1) + step, true);
+  if (step) setZoom((prefs.zoom || 1) + step, e);
 }, { passive: false });
 
 $("#btnExport").onclick = doExport;

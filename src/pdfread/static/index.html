@@ -41,7 +41,13 @@
   <details><summary>阅读</summary><div class="toolMenu">
     <button id="btnPane">译文栏</button><button id="btnSrc">展开 / 收起段落原文</button>
     <button id="btnSync">同步滚动 · 开</button>
-    <span class="zoomctl"><button id="zoomOut">−</button><span class="zv" id="zoomVal">100%</span><button id="zoomIn">＋</button></span>
+    <div class="zoomctl">
+      <button id="zoomOut" aria-label="缩小原文">−</button>
+      <input id="zoomRange" type="range" min="60" max="500" step="10" value="100" aria-label="原文缩放百分比"/>
+      <button id="zoomIn" aria-label="放大原文">＋</button>
+      <button class="zv" id="zoomVal" title="恢复到 100%">100%</button>
+    </div>
+    <button id="btnFullscreen" aria-keyshortcuts="F11">切换全屏 · F11</button>
     <label class="fontctl">译文字号<input id="fontRange" type="range" min="12" max="22" step="0.5" value="15"/><span id="fontVal">15</span></label>
     <button id="btnTheme" title="切换主题">浅色</button>
   </div></details>

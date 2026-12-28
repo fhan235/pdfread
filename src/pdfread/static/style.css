@@ -222,9 +222,14 @@
   /* 仅原文: 隐藏译文栏, PDF 铺满 */
   main.pdfonly #right { display: none; }
   main.pdfonly #left { border-right: 0; }
-  /* 仅原文: 缩放作用于限宽容器本身(而不是容器内再溢出), 保持居中 */
+  /* 仅原文: 100% 时页面含两侧各 16px 留白，最大宽度 960px。 */
   main.pdfonly #left .pg { margin: 0 auto;
                            max-width: calc(960px * var(--zoom, 1)); }
+  /* 只缩放纸面，允许页面宽度超过窗口，保留固定留白。 */
+  main.pdfonly #left .pdfPage {
+    width: calc(min(100% - 32px, 928px) * var(--zoom, 1) + 32px);
+    max-width: none;
+  }
   main.pdfonly #left .imgwrap { width: 100%; }
   /* 仅译文模式: 保留阅读宽度上限并居中, 避免整行横跨宽屏 */
   main.tronly #right .pg { margin: 0 auto; max-width: 960px; }

@@ -36,6 +36,23 @@ def check(tab, root):
         click("#btnPane")
         tab.wait_for_function("curTab().viewport?.width === left.clientWidth")
 
+    def check_zoom():
+        image = tab.locator("#L20 .imgwrap img")
+        width = image.bounding_box()["width"]
+        click("header details:has(#zoomIn) summary")
+        click("#zoomIn")
+        expect(tab.locator("#zoomVal")).to_have_text("110%")
+        assert abs(image.bounding_box()["width"] - width * 1.1) < 1
+        tab.press("#zoomRange", "End")
+        expect(tab.locator("#zoomVal")).to_have_text("500%")
+        assert abs(image.bounding_box()["width"] - width * 5) < 1
+        assert tab.evaluate("left.scrollWidth > left.clientWidth && left.scrollLeft > 0")
+        active(20)
+        click("#zoomVal")
+        assert abs(image.bounding_box()["width"] - width) < 1
+        click("header details:has(#zoomIn) summary")
+        active(20)
+
     def source_point(page):
         # Use extracted line bounds since the PDF text layer consists of SVG paths.
         return tab.evaluate("""page => {
@@ -69,11 +86,29 @@ def check(tab, root):
         tab.set_viewport_size({"width": w, "height": 800})
         tab.wait_for_timeout(150)
         active(20)
-    click("header details:has(#zoomIn) summary")
-    click("#zoomIn")
+    check_zoom()
+    toggle_translation()
+    check_zoom()
+    tab.keyboard.press("F11")
+    tab.wait_for_function("document.fullscreenElement === document.documentElement")
+    tab.keyboard.press("F11")
+    tab.wait_for_function("!document.fullscreenElement")
     active(20)
+    toggle_translation()
+    # A diagram under the mouse should stay there during Ctrl+wheel zoom.
+    x, y = source_point(20)
+    tab.mouse.move(x, y)
+    tab.evaluate("""([x, y]) => document.elementFromPoint(x,y).dispatchEvent(
+      new WheelEvent('wheel', {bubbles:true, cancelable:true, ctrlKey:true,
+                               clientX:x, clientY:y, deltaY:-1000}))""", [x, y])
+    expect(tab.locator("#zoomVal")).to_have_text("300%")
+    x2, y2 = source_point(20)
+    assert abs(x2 - x) < 2 and abs(y2 - y) < 2
+    click("header details:has(#zoomIn) summary")
     click("#zoomVal")
     click("header details:has(#zoomIn) summary")
+    jump(20)
+    active(20)
     click("#btnQA")
     tab.wait_for_timeout(200)
     active(20)

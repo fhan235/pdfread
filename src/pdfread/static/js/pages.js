@@ -15,7 +15,7 @@ function buildLeft(fresh=true) {
   for (let i = 1; i <= INFO.pages; i++) {
     const [w, h] = INFO.sizes[i - 1] || [612, 792];
     const d = document.createElement("div");
-    d.className = "pg";
+    d.className = epub ? "pg" : "pg pdfPage";
     d.id = "L" + i;
     d.innerHTML = `<span class="pgno">${i} / ${INFO.pages}</span>`
       + (epub

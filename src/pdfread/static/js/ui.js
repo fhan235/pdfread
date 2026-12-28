@@ -1,4 +1,26 @@
 /* ---------------- 交互 ---------------- */
+// 桌面版直接切换宿主窗口。浏览器版保留不支持网页全屏时的系统快捷键。
+async function toggleFullscreen() {
+  try {
+    if (window.pywebview?.api?.toggle_fullscreen) {
+      await window.pywebview.api.toggle_fullscreen();
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await document.documentElement.requestFullscreen();
+    }
+  } catch {
+    $("#runStatus").textContent = "无法切换全屏，请使用系统的全屏快捷键。";
+  }
+}
+$("#btnFullscreen").onclick = toggleFullscreen;
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "F11" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
+  if (!window.pywebview?.api?.toggle_fullscreen && !document.fullscreenEnabled) return;
+  e.preventDefault();
+  if (!e.repeat) toggleFullscreen();
+});
+
 $("#btnRun").onclick = run;
 $("#jumpTo").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { jumpToPage(); e.target.blur(); }

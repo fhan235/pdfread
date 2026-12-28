@@ -95,6 +95,16 @@ header .toolMenu .zoomctl {
 header .toolMenu .fontctl input {
   width: 85px;
 }
+header .zoomctl input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+header .zoomctl .zv {
+  padding: 6px 2px;
+  text-align: center;
+}
 header .toolMenu #btnSync {
   display: block;
 }
