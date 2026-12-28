@@ -91,6 +91,7 @@ function snapshotTab() {
   flushProgress(t);
   t.pos=left.getBoundingClientRect ? panePos(left,"L") : null;
   t.rpos=right.getBoundingClientRect ? panePos(right,"R") : null;
+  t.scrollX=left.scrollLeft;
   t.qaDraft=$("#qaIn").value;
   t.pStart=$("#pStart").value;
   t.pEnd=$("#pEnd").value;
@@ -114,10 +115,12 @@ function restoreTab(t) {
     holdSync(pos.n);
     const el=document.getElementById("L"+pos.n);
     if(el)scrollPaneTo(left,el,pos.frac,0);
+    if (Number.isFinite(t.scrollX)) left.scrollLeft=t.scrollX;
     rememberViewport(t);
     drawTranslations(t);
     const r=t.rpos && document.getElementById("R"+t.rpos.n);
     if(r)scrollPaneTo(right,r,t.rpos.frac,0);
+    if (t.rpos && !t.index) t.restoreRight=true;
     loadReading(t);
     updateStudy(t);
     smartFollow(t);
@@ -183,7 +186,7 @@ function addOrActivateTab(data) {
   let t=tabs.find(x=>x.id===data.doc);
   if(t)cancelTask(t);
   else { t={id:data.doc}; tabs.push(t); }
-  Object.assign(t,{info:data,visited:false,loading:null,pos:null,rpos:null});
+  Object.assign(t,{info:data,visited:false,loading:null,pos:null,rpos:null,scrollX:null,restoreRight:false});
   initReading(t);
   restoreTab(t);
   renderTabs();

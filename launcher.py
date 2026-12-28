@@ -16,6 +16,11 @@ if __name__ == "__main__":
         install(sys.argv[2])
         raise SystemExit(0)
 
+    if sys.argv[1:2] == ["--check-update-startup"]:
+        from pdfread.updater import startup_probe
+        startup_probe()
+        raise SystemExit(0)
+
     # macOS: multiprocessing 子进程(worker / resource_tracker)会重新
     # 执行本入口, 在 freeze_support 接管前先把它们的 Dock 图标隐藏。
     # freeze_support 对子进程不会返回, 因此这之后的代码只在主进程执行。

@@ -46,6 +46,7 @@ PyMuPDF 解析在独立进程池里跑（崩溃隔离）。
 | `urlfetch.py` | URL 打开（SSRF 校验、headless 网页转 PDF） | `normalize_url` / `validate_url` / `resolve_checked`（返回已验证 IP 供连接钉扎）/ `fetch_document` |
 | `browser.py` | 系统浏览器探测 + headless 网页转 PDF | `find_browser()` / `html_to_pdf()`（`--host-resolver-rules` 钉 IP 防 SSRF） |
 | `release.py` | GitHub Release 查询与资产匹配（**无路由、无可变状态**；检查结果缓存留在 `server.py` 以便测试 patch） | `fetch_latest()`；`_pick_asset()`/`_update_proxy()`/`_update_ssl_context()` |
+| `manifest.py`、`update_download.py` | Ed25519 验签、断点续传、缓存复核 | 签名包含版本、平台文件名、大小、摘要与版本历史 |
 | `updater.py` | 一键更新的暂存与安装（主进程侧 + 安装器侧） | `prepare()`/`spawn()`（主进程）；`install()`（安装器入口）；`replace()` 只换包内条目可回滚；`pid_alive()`（跨平台，Windows 用 OpenProcess） |
 | `_macos.py` | macOS Dock 图标处理 | `hide_dock_icon()` / `hide_dock_icon_if_multiprocessing_child()` |
 
@@ -65,7 +66,7 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) · `GET /api/epub-res/{n}`(
 > 问答会话保存在文档已被移出文库时返回 **404**（旧标签页仍会自动保存），不是 500。
 文内链接：`GET /api/links/{n}`(本页指向文档内其他位置的链接, 仅 PDF)
 设置：`GET/POST /api/settings`（model/qa_model/base_url/proxy 覆盖，models 候选列表） · `GET/POST /api/parse-settings`（论文模式选项）
-版本更新：`GET /api/update/check`(含 `apply_block` 不可一键安装的原因) · `POST /api/update/download`(下载 + SHA-256 校验) · `POST /api/update/apply`(用户确认后: 暂存并启动安装器, 随后本进程退出)
+版本更新路由在 `api/updates.py`。启动回执 `POST /api/update/startup` 与网络检查 `GET /api/update/check` 独立。下载、暂停、退出预约、安装分别使用 `download`、`pause`、`exit`、`apply`。浏览器回退模式在关页时用 `session` 刷新快照，恢复完成后用 `restored` 清理。
 生命周期：`POST /api/heartbeat` · `POST /api/pagehide`(关页启动 8s 退出倒计时) · `POST /api/shutdown`（`_schedule_exit()`：强制回收进程池后 `os._exit`，不让卡住的 worker 拖住退出）
 
 ## 数据存储
@@ -77,7 +78,7 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) · `GET /api/epub-res/{n}`(
 | 设置/密钥 | `config_dir()/config.json`（0600） | 环境变量优先于配置文件；另含 `profiles`（按服务 model/base_url/qa_model）、`parse`（论文模式选项）、`history`（最近打开, 上限 20）、`proxy`（更新代理） |
 | 上传文件 | `cache_dir()/uploads/` | uuid 文件名，不覆盖 |
 | 运行实例 | `cache_dir()/runtime.json` | `{pid, port}`，桌面版单实例探测 |
-| 更新工作区 | `cache_dir()/update/` | `pending.json` 更新回执、`update.log` 安装器日志、`staging-*` 解压出的新版本、`backup-*` 替换时的旧文件（下次检查时清理）；下载包在 `cache_dir()/downloads/` |
+| 更新工作区 | `cache_dir()/update/` | `pending.json` 回执、`session.json` 临时阅读快照、`last.json` 最近成功检查、`update.log` 安装日志。带 `.keep` 的备份禁止自动清理。签名清单和分段文件位于 `cache_dir()/downloads/`，更新偏好位于 `config_dir()/updates.json` |
 | 前端偏好 | localStorage `pdfread.prefs` | theme/themeCustom/font/layout/layoutPrev/zoom/lib/qa/toc/leftPct/libW/qaW/qaInH/expFmt/expSrc/italicSrc/efont/eline/efontFam/efontCustom/skipVersion/**libView**/libSort/**libShelf**（旧键 libDense/libFull 由 `migratePrefs()` 迁移）|
 | 会话标签 | sessionStorage `pdfread.doc` | 当前标签 id |
 
@@ -109,8 +110,8 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) · `GET /api/epub-res/{n}`(
 | `js/panels.js` | 分割条拖拽（含问答输入框高度）+ AI 问答（多对话会话、流式、独立模型选择）+ 速读摘要 | `applySplit()`/`dragResize()`；`qaSessions`/`qaHist`（指向当前会话）/`qaNewSession`/`qaSwitchSession`/`qaDelSession`/`qaLoadTab`/`qaSaveTab`；`renderQaSessions()`（横向标签栏，事件委托在 `#qaTabs`，支持中键关闭）/`qaStatus()`（临时提示）/`qaEmptyHint()`（空状态）；`mdRender()`（**先把公式/行内代码换占位符再做粗斜体**，所以 `**$x$：说明**` 这种跨公式的加粗能配对；表格/代码块/引用/分割线，容忍行间空行与未闭合块）/`qaSend()`/`qaSummary()`；`loadQaModel` |
 | `js/ui.js` | 顶栏交互、文件选择/上传/URL/最近打开/白名单目录 | `openFile`/`uploadFile`/`openUrl`（XHR 进度 + `/api/progress` 轮询）；`loadHistory`/`addRoot`；`setBusy*` + `#busy` 右下角浮动进度卡片 |
 | `js/prefs.js` | 阅读偏好、导出、设置面板、论文模式、自定义主题、PDF 缩放 | `prefs`/`applyPrefs()`/`migratePrefs()`（旧偏好键迁移）；`doExport()`；`applyCustomTheme`/`buildThemeGrid`；`setZoom` + Ctrl/⌘+滚轮 |
-| `js/update.js` | 版本更新：静默检查、更新弹窗、仅下载、一键更新（带进度） | `UPDATE`/`checkUpdate()`/`openUpdateDialog()`；安装流程本身在后端 `updater.py` |
-| `js/boot.js` | 启动序列（**必须是最后一个脚本**） | 恢复偏好 → `applyPrefs()` → 绑定分段控件 → `checkUpdate()` → `init()` |
+| `js/update.js`、`js/update-session.js` | 更新窗口、后台进度和安装时机 | `startUpdates()`、`installUpdate()`、`readingSession()`、`recoverReading()` |
+| `js/boot.js` | 启动序列（**必须是最后一个脚本**） | 恢复偏好 → `applyPrefs()` → 绑定分段控件 → `init()` → `startUpdates()` |
 
 **关键全局**：`INFO`（当前文档元信息，含 `doc` 运行时 id、`lib` 文库 id、`sizes` 页面尺寸 pt）。
 样式按注释区块组织（主题变量/顶栏/标题栏/标签栏/布局/译文/文库/问答/划线等），改样式先搜区块名。
@@ -157,8 +158,8 @@ EPUB/TXT：`GET /api/chapter/{n}`(净化章节 HTML) · `GET /api/epub-res/{n}`(
 - **文库列表密度**：省出高度的关键是：标题单行省略 + 操作按钮悬停才浮现（`.rowops` 平时 `display:none`）+ 文件夹下拉从每行移到批量条。侧栏窄时用**容器查询**（`#libMain` 声明 `container-type: inline-size`）按侧栏实际宽度隐藏日期/划线数，把空间让给标题 —— 注意是容器宽而非窗口宽，媒体查询在这里不适用。排序在前端做（`LIB_SORTS`，服务端固定按 `last_opened` 返回）。批量选中 `libSel` 在每次 `renderLibrary()` 时会剔除当前筛选范围外的 id，避免误操作到看不见的文档。
 - **单实例**：桌面版启动时读 `runtime.json` 探测已有实例，有则激活其窗口直接退出。
 - **关页看门狗**：浏览器回退模式下页面每 5s 心跳；pagehide 启动 8s 退出倒计时，心跳消失超 180s 也兜底退出。
-- **版本更新**：网页端 `releases/latest` 302 优先（不占 API 配额）+ API 富化（两通道版本一致才合并）；结果缓存 6 小时；下载地址必须等于本仓库该版本 Release 的固定地址，并用同一 Release 的 `SHA256SUMS.txt`（CI 生成）校验，缺校验文件则拒绝。
-- **一键安装**（`updater.py`）：①下载校验 → ②用户确认 → ③主进程把包解压到 `staging-*`，以**暂存区里的新版本 exe** 启动安装器（`--install-update PLAN`，设 `PYINSTALLER_RESET_ENVIRONMENT=1` 作为独立实例），然后自行退出 → ④安装器等主进程真正退出（120s 超时则放弃，不改任何文件）→ 只替换安装包里存在的条目（旧条目移入 `backup-*`，失败整体回滚并重启旧版）→ 重启。安装器不在安装目录里运行，因此没有文件锁/ETXTBSY/覆写运行中 .app 的问题；且执行替换的总是新版本自己的逻辑。
+- **版本发现**　默认每天检查，网络错误不覆盖上次成功记录。固定版本地址下载 `update.json`，用内置公钥验证签名。按摘要区分分段文件，校验响应区间与最终大小。安装前再次验签和复核本地文件，支持离线安装。
+- **安装与回滚**　新包的独立安装器等待旧进程退出后，只替换包内同名文件。立即安装时监督新版进程并等待 90 秒内的唯一就绪回执。退出安装用 `--check-update-startup` 做无界面依赖和资源自检。替换失败总会尝试回滚，启动失败按偏好处理。无法确认新进程已退出时保留备份，避免替换运行中的文件。详见 [发布流程](docs/releases.md)。
 - **跨平台进程检测**：Windows 上 `os.kill(pid, 0)` 会被当成 Ctrl+C 广播（bpo-14484），不能用来判断存活，统一走 `updater.pid_alive()`。
 
 ## 常见改动去哪改

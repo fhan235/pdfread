@@ -531,18 +531,7 @@ for (const [id, key] of Object.entries(PM_BOXES)) {
   $("#" + id).onchange = (e) => saveParse({ [key]: e.target.checked });
 }
 
-$("#btnQuit").onclick = async () => {
-  const running = tabs.some(t => t.running);
-  if (running && !confirm("翻译正在进行中，确定退出吗？")) return;
-  else if (!running && !confirm("确定退出 pdfread 吗？")) return;
-
-  if (es) { es.close(); es = null; }
-  $("#bye").classList.add("on");
-  document.title = "pdfread 已退出";
-  try {
-    await fetch("/api/shutdown", { method: "POST" });
-  } catch (e) { /* 服务已停止, 连接被断开属正常 */ }
-};
+$("#btnQuit").onclick = () => requestQuit(false);
 
 $("#btnTheme").onclick = () => {
   const i = THEME_ORDER.indexOf(prefs.theme);

@@ -8,12 +8,44 @@ on:
     branches: ["main", "master"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      finalize:
+        description: "仅签名并发布已补齐三平台文件的标签草稿（需在对应标签上运行）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.finalize)
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            test "$draft" = true
+          else
+            awk '/^## [0-9]/{if (++n>1) exit; print "## 本次更新"; next} n==1' CHANGELOG.md > notes.md
+            cat .github/release.md >> notes.md
+            gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file notes.md
+          fi
+
   build:
+    needs: draft
+    if: "!cancelled() && !inputs.finalize && needs.draft.result != 'failure'"
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -28,138 +60,63 @@ jobs:
           # GitHub 的 Intel runner 资源紧张, 任务长期排队阻塞整条流水线。
           # Intel 机型请从源码运行(pip 安装), Rosetta 方向不支持。
 
-    runs-on: ${{ matrix.os }}
-    # 避免个别 runner 资源紧张时长期占用队列
-    timeout-minutes: 30
+    uses: ./.github/workflows/package.yml
+    with:
+      os: ${{ matrix.os }}
+      name: ${{ matrix.name }}
+      publish: ${{ needs.draft.result == 'success' }}
 
+  release:
+    needs: [draft, build]
+    if: >-
+      !cancelled() && needs.draft.result == 'success' &&
+      (needs.build.result == 'success' || (inputs.finalize && needs.build.result == 'skipped'))
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency: release-${{ github.ref }}
     steps:
       - uses: actions/checkout@v5
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.12.15"
-
-      - name: Install locked dependencies
-        run: uv sync --locked --extra test --extra build
-
-      - name: Test
-        run: uv run --locked pytest -q
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Test frontend handlers
-        run: node --test tests/test_frontend.cjs
-
-      - name: Exercise PDF reader in Chromium
-        if: runner.os == 'Linux'
+      - name: Collect final draft assets
         env:
-          PDFREAD_TEST_PYTHON: .venv/bin/python
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python -m pip install playwright==1.60.0
-          python -m playwright install --with-deps chromium
-          python tests/browser.py
-
-      - name: Prepare macOS icon
-        if: runner.os == 'macOS'
-        run: bash scripts/make_macos_icon.sh
-
-      - name: Build
-        run: uv run --locked pyinstaller --noconfirm pdfread.spec
-
-      # ---------- Windows: 打包成 zip ----------
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release download "$GITHUB_REF_NAME" --pattern 'pdfread-*' --dir artifacts
+          uv sync --locked
+      - name: Verify version, sign manifest and generate legacy checksums
+        id: sign
+        env:
+          PDFREAD_SIGNING_KEY: ${{ secrets.PDFREAD_SIGNING_KEY }}
         run: |
-          Compress-Archive -Path dist/pdfread/* `
-            -DestinationPath "pdfread-${{ matrix.name }}.zip"
-
-      # ---------- macOS: 打包成 dmg ----------
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
+          if [ -z "$PDFREAD_SIGNING_KEY" ]; then
+            echo "::notice::Draft ready for offline signing. See docs/releases.md."
+            exit 0
+          fi
+          uv run --locked scripts/sign_release.py artifacts "$GITHUB_REF_NAME"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - name: Publish only when all remote digests match
+        if: steps.sign.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # 移除隔离属性, 减少首次打开的阻力
-          xattr -cr "dist/pdfread.app" || true
-          mkdir -p dmg && cp -R "dist/pdfread.app" dmg/
-          ln -s /Applications dmg/Applications
-          # hdiutil 偶发 Resource busy(系统服务短暂占用卷), 先卸残留卷再重试
-          hdiutil detach /Volumes/pdfread 2>/dev/null || true
-          ok=0
-          for i in 1 2 3 4; do
-            if hdiutil create -volname "pdfread" -srcfolder dmg -ov -format UDZO \
-              "pdfread-${{ matrix.name }}.dmg"; then ok=1; break; fi
-            echo "hdiutil 第 $i 次失败, 3 秒后重试"
-            sleep 3
-          done
-          [ "$ok" = 1 ] || { echo "hdiutil 重试 4 次均失败"; exit 1; }
-
-      # ---------- Linux: 打包成 tar.gz ----------
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: tar -czf "pdfread-${{ matrix.name }}.tar.gz" -C dist pdfread
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: pdfread-${{ matrix.name }}
-          path: |
-            pdfread-*.zip
-            pdfread-*.dmg
-            pdfread-*.tar.gz
-          if-no-files-found: error
-
-  release:
-    permissions:
-      contents: write
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v6
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      # 应用内一键更新会用它校验安装包, 缺失则拒绝自动安装
-      - name: Checksums
-        run: |
-          cd artifacts
-          sha256sum pdfread-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
-          generate_release_notes: true
-          body: |
-            ## 下载
-
-            | 系统 | 文件 |
-            |---|---|
-            | Windows | `pdfread-windows-x64.zip` |
-            | macOS | `pdfread-macos-arm64.dmg`（Apple Silicon） |
-            | Linux | `pdfread-linux-x64.tar.gz` |
-
-            > macOS 包为 Apple Silicon（M 系列）专用。Intel 芯片的 Mac 暂不支持，
-            > 请从源码运行：`pip install .` 后执行 `pdfread`。
-
-            ## 使用
-
-            1. 下载对应系统的文件并解压 / 安装
-            2. 双击 `pdfread` 启动，浏览器会自动打开
-            3. 在右上角「设置」中选择服务、填写密钥
-            4. 在界面中选择或拖入 PDF
-
-            ## 注意
-
-            - **macOS 首次打开**：当前包未使用 Apple Developer ID 签名和 Notarization（公证），
-              Gatekeeper 会提示「无法验证是否包含可能危害 Mac 安全或泄漏隐私的恶意软件」。
-              请右键点击 App →「打开」→ 再次确认；这是 macOS 对未签名第三方 App 的标准提示，不代表检测到了恶意软件。
-              若显示「已损坏」，在终端执行：`xattr -cr /Applications/pdfread.app`
-            - **Windows**：若被 SmartScreen 拦截，点击「更多信息」→「仍要运行」。
-              个别杀毒软件可能对 PyInstaller 产物误报。
+          tag="$GITHUB_REF_NAME"
+          gh release upload "$tag" artifacts/SHA256SUMS.txt artifacts/update.json --clobber
+          gh api "$(gh release view "$tag" --json apiUrl --jq .apiUrl)" > remote.json
+          python - <<'PY'
+          import hashlib, json, pathlib
+          release = json.loads(pathlib.Path("remote.json").read_bytes())
+          files = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in pathlib.Path("artifacts").iterdir()}
+          if not release["draft"] or len(files) != 5 or files != {a["name"]:a["digest"] for a in release["assets"]}:
+              raise SystemExit("Draft assets do not match")
+          PY
+          gh release edit "$tag" --draft=false --latest

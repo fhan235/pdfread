@@ -8,7 +8,7 @@ const katex = require('../src/pdfread/static/vendor/katex/katex.min.js');
 // 前端按功能拆成多个经典脚本, 共享全局作用域, 加载顺序即依赖顺序。
 // boot.js(启动序列)不在此列: 它只负责在浏览器里把各模块串起来,
 // 单测不需要真的跑启动流程。
-const JS_FILES = ['state', 'tabs', 'pages', 'tasks', 'study', 'library', 'highlight', 'links', 'mathtex', 'panels', 'ui', 'prefs', 'update', 'notebook', 'research'];
+const JS_FILES = ['state', 'tabs', 'pages', 'tasks', 'study', 'library', 'highlight', 'links', 'mathtex', 'panels', 'ui', 'prefs', 'update-session', 'update', 'notebook', 'research'];
 const script = JS_FILES
   .map((f) => fs.readFileSync(`src/pdfread/static/js/${f}.js`, 'utf8'))
   .join('\n');
@@ -673,4 +673,29 @@ test('Markdown excerpts include attribution, location and notes', () => {
   const {run} = setup();
   const text=run('excerptMarkdown({info:{title:"研究"}},[{page:8,created:1,color:"blue",original:"mesh",translation:"网格",note:"来源",explanation:"计算几何"}])');
   for(const part of ['研究','第 8 页','术语定义','mesh','网格','来源','计算几何']) assert.ok(text.includes(part));
+});
+
+test('quit closes streams for every document without relying on global es', async () => {
+  const {context,run}=setup();
+  const closed=[], requests=[];
+  context.confirm=()=>true;
+  context.closeStream=id=>closed.push(id);
+  context.fetch=async url=>{requests.push(url);return {ok:true}};
+  run('tabs=[1,2].map(id=>({id,running:true,job:{stream:{close:()=>closeStream(id)}}}))');
+  await run('requestQuit(false)');
+  assert.deepEqual(closed,[1,2]);
+  assert.deepEqual(requests,['/api/shutdown']);
+});
+
+test('updating waits for background work and the note editor', () => {
+  const {element,run}=setup();
+  run('tabs=[{id:1},{id:2,running:true}]');
+  assert.match(run('updateBlocker()'),/翻译/);
+  run('tabs[1].running=false;qaBusy=true');
+  assert.match(run('updateBlocker()'),/AI/);
+  run('qaBusy=false');
+  element('#studyDialog').open=true;
+  assert.match(run('updateBlocker()'),/笔记/);
+  element('#studyDialog').open=false;
+  assert.equal(run('updateBlocker()'),'');
 });

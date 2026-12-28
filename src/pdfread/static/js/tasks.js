@@ -69,6 +69,11 @@ async function loadReading(t) {
       indexAnchors(t);
       if (curTab() === t) {
         if (!t.job && t.view === "pages") drawTranslations(t);
+        if (t.restoreRight && t.rpos) {
+          const r = document.getElementById("R" + t.rpos.n);
+          if (r) scrollPaneTo(right, r, t.rpos.frac, 0);
+          t.restoreRight = false;
+        }
         updateStudy(t);
       }
     } catch (e) {

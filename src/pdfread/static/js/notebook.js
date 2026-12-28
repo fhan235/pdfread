@@ -17,7 +17,9 @@ async function postJson(path, data) {
   if (!r.ok) throw new Error(await errText(r));
   return r.json();
 }
+let studyRequests = 0;
 async function busyStudy(action, work) {
+  studyRequests++;
   const serial = dialogSerial;
   $("#studyStatus").textContent = "正在处理…";
   action.disabled = true;
@@ -27,6 +29,7 @@ async function busyStudy(action, work) {
   } catch (e) {
     if (serial === dialogSerial) $("#studyStatus").textContent = String(e);
   } finally {
+    studyRequests--;
     action.disabled = false;
   }
 }

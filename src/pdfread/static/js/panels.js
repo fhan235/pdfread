@@ -706,7 +706,7 @@ async function qaSend() {
     myHist.push({ role: "assistant", content: answer, refs });
     if(live()) thinking.innerHTML=parts.map(p=>p.type==="text"?answerHTML(p.v,refs):qaPart(p)).join("");
     // 一问一答完整了才落库: 不必每个字都写
-    qaPersist(mySess.find((x) => x.hist === myHist), myLib);
+    await qaPersist(mySess.find((x) => x.hist === myHist), myLib);
   } catch (err) {
     usage = null;
     myHist.pop();   // 失败的问题不留在发起方的历史里
@@ -841,7 +841,7 @@ async function qaSummary() {
     if (live()) thinking.innerHTML = mdRender(d.answer);
     myHist.push({ role: "user", content: "生成速读摘要" },
                 { role: "assistant", content: d.answer });
-    qaPersist(mySess.find((x) => x.hist === myHist), myLib);
+    await qaPersist(mySess.find((x) => x.hist === myHist), myLib);
   } catch (err) {
     if (live()) {
       if (!inp.value) inp.value=q;

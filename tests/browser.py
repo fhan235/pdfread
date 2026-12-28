@@ -55,12 +55,15 @@ def check(tab, root):
 
     def source_point(page):
         # Use extracted line bounds since the PDF text layer consists of SVG paths.
-        return tab.evaluate("""page => {
+        return tab.evaluate(
+            """page => {
           const wrap=document.querySelector('#L'+page+' .imgwrap').getBoundingClientRect();
           const [w,h]=INFO.sizes[page-1];
           const [,x,y,x1,y1]=curTab().anchors[page+'-1'].rects[0];
           return [wrap.x+(x+x1)*wrap.width/(2*w),wrap.y+(y+y1)*wrap.height/(2*h)];
-        }""", page)
+        }""",
+            page,
+        )
 
     def check_inactive(page):
         point = source_point(page)
@@ -98,9 +101,12 @@ def check(tab, root):
     # A diagram under the mouse should stay there during Ctrl+wheel zoom.
     x, y = source_point(20)
     tab.mouse.move(x, y)
-    tab.evaluate("""([x, y]) => document.elementFromPoint(x,y).dispatchEvent(
+    tab.evaluate(
+        """([x, y]) => document.elementFromPoint(x,y).dispatchEvent(
       new WheelEvent('wheel', {bubbles:true, cancelable:true, ctrlKey:true,
-                               clientX:x, clientY:y, deltaY:-1000}))""", [x, y])
+                               clientX:x, clientY:y, deltaY:-1000}))""",
+        [x, y],
+    )
     expect(tab.locator("#zoomVal")).to_have_text("300%")
     x2, y2 = source_point(20)
     assert abs(x2 - x) < 2 and abs(y2 - y) < 2
@@ -244,12 +250,97 @@ def check(tab, root):
     tab.wait_for_selector("#termList button")
     click("#studyClose")
     shot("final")
+    # Save two real library-backed tabs before closing them and exercise a simulated restart.
+    jump(20)
+    active(20)
+    session = tab.evaluate("""() => {
+      setZoom(2.3); left.scrollLeft=110;
+      document.querySelector("#qaIn").value="未发送的问题";
+      curTab().pending=[21,22];
+      return readingSession();
+    }""")
+    assert len(session["tabs"]) == 2
     click("#tabbar .tab.on .x")
     tab.wait_for_function("tabs.length===1 && INFO.name==='Compare.pdf'")
     click(".endMenu summary")
     click("#btnCloseDoc")
     tab.wait_for_function("!tabs.length && !INFO")
     expect(tab.locator("#qaList .refChip")).to_have_count(0)
+
+    # This fixture never downloads or executes an installer.
+    applied = []
+
+    def mock_updater(route):
+        path = route.request.url.split("/api/update/")[-1].split("?")[0]
+        if path == "check":
+            route.fulfill(
+                json={
+                    "current": "1.6.0",
+                    "latest": "1.6.2",
+                    "newer": True,
+                    "platform": "macos-arm64",
+                    "asset_url": "mock",
+                    "size": 50100000,
+                    "history": [
+                        {"version": "1.6.2", "notes": "- 优化阅读体验"},
+                        {"version": "1.6.1", "notes": "- 修复缩放问题"},
+                    ],
+                }
+            )
+        elif path == "startup":
+            route.fulfill(
+                json={
+                    "current": "1.6.0",
+                    "prefs": {
+                        "check": False,
+                        "restore": True,
+                        "retry": True,
+                        "rollback": True,
+                        "hours": 24,
+                        "remind": 0,
+                    },
+                    "session": session,
+                    "last": 0,
+                }
+            )
+        elif path == "download":
+            route.fulfill(json={"version": "1.6.2", "size": 50100000, "path": "test.zip"})
+        elif path == "exit":
+            route.fulfill(json={"armed": bool(route.request.post_data_json.get("version"))})
+        elif path == "apply":
+            applied.append(route.request.post_data_json)
+            route.fulfill(json={"install_dir": "mock", "log": "mock"})
+        else:
+            route.fulfill(json={"ok": True})
+
+    tab.route("**/api/update/**", mock_updater)
+    tab.reload()
+    tab.wait_for_function("tabs.length===2 && INFO?.name==='Paper.pdf' && !!curTab()?.index")
+    active(20)
+    assert tab.evaluate("left.scrollLeft===110 && prefs.zoom===2.3 && !curTab().running")
+    expect(tab.locator("#qaIn")).to_have_value("未发送的问题")
+    expect(tab.locator("#btnRun")).to_have_text("继续翻译")
+    click("#btnCfg")
+    click("#btnCheckUpd")
+    expect(tab.locator("#updNotes")).to_contain_text("修复缩放问题")
+    shot("update")
+    tab.once("dialog", lambda dialog: dialog.dismiss())
+    click("#updApply")
+    expect(tab.locator("#updTitle")).to_have_text("更新已就绪")
+    click("#updExit")
+    expect(tab.locator("#btnUpdate")).to_have_text("退出时更新")
+    click("#updCancel")
+    tab.evaluate("qaBusy=true")
+    click("#updApply")
+    expect(tab.locator("#updHint")).to_contain_text("AI")
+    assert not applied
+    click("#updCancel")
+    tab.evaluate("qaBusy=false")
+    tab.once("dialog", lambda dialog: dialog.accept())
+    click("#updApply")
+    expect(tab.locator("#bye")).to_be_visible()
+    assert applied[0]["session"]["tabs"][0]["pending"] == [21, 22]
+    assert applied[0]["version"] == "1.6.2" and applied[0]["restart"]
 
 
 def main():
@@ -284,8 +375,7 @@ def main():
                     "**/*",
                     lambda r: (
                         r.continue_()
-                        if r.request.url.startswith(url + "/")
-                        and "/api/update/" not in r.request.url
+                        if r.request.url.startswith(url + "/") and "/api/update/" not in r.request.url
                         else r.abort()
                     ),
                 )
@@ -295,9 +385,7 @@ def main():
                     assert not errors, errors
                 finally:
                     if os.environ.get("PDFREAD_SCREENSHOTS"):
-                        page.screenshot(
-                            path=str(Path(os.environ["PDFREAD_SCREENSHOTS"]) / "last.png")
-                        )
+                        page.screenshot(path=str(Path(os.environ["PDFREAD_SCREENSHOTS"]) / "last.png"))
                     browser.close()
                 print("Playwright reading flow passed")
         finally:

@@ -208,6 +208,18 @@ def _run_native_window(url: str) -> bool:
             window.toggle_fullscreen()
 
         window.expose(toggle_fullscreen)
+
+        def on_closing():
+            from .api import updates
+
+            if updates.installing():
+                return False
+            if updates.armed():
+                # Return first: evaluate_js must not block the native close callback.
+                threading.Timer(0.05, lambda: window.evaluate_js("void requestQuit(true)")).start()
+                return False
+
+        window.events.closing += on_closing
         if sys.platform == "win32":
             # pywebview 不支持 Windows 窗口图标, 用 Win32 后台设置
             threading.Thread(target=_set_window_icon_win32, daemon=True).start()

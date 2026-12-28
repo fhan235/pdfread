@@ -927,7 +927,7 @@ _update_cache: dict = {"ts": 0.0, "data": None}
 
 
 async def _latest_release(force: bool = False) -> dict:
-    """取最新 Release 信息, 结果缓存 6 小时, 离线时静默返回旧值。
+    """成功检查缓存一天；网络错误不覆盖上次成功的记录。
 
     缓存留在本模块而不是 release.py: 它是运行时状态, 和路由放在一起,
     测试也能通过 patch server._update_cache 直接控制。
@@ -936,7 +936,8 @@ async def _latest_release(force: bool = False) -> dict:
             time.time() - _update_cache["ts"] < _UPDATE_TTL:
         return _update_cache["data"]
     data = await fetch_latest()
-    _update_cache.update(ts=time.time(), data=data)
+    if not data.get("error"):
+        _update_cache.update(ts=time.time(), data=data)
     return data
 
 
@@ -979,6 +980,8 @@ def enable_page_watchdog() -> None:
             kill_at = _HEARTBEAT["kill_at"]
             gone = _HEARTBEAT["last"] and now - _HEARTBEAT["last"] > 180
             if (kill_at and now >= kill_at) or gone:
+                if not gone:
+                    updates.on_browser_exit()
                 _close_pool()
                 os._exit(0)
 
@@ -1022,6 +1025,7 @@ def configure(
     skip_references: bool = True,
 ) -> None:
     """由 CLI / 桌面入口调用, 装配运行时状态。"""
+    updates.reset_runtime()
     STATE["include_refs"] = not skip_references
     STATE["cfg"] = cfg
     if STATE["cache"] is not None:

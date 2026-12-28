@@ -29,6 +29,7 @@ datas += [(str(BASE / "assets" / "icon.ico"), "assets"),
           (str(BASE / "assets" / "icon.png"), "assets")]
 # pywebview 的 js 资产与平台后端
 datas += collect_data_files("webview")
+datas += [(str(BASE / "CHANGELOG.md"), "pdfread")]
 
 # PyMuPDF 带 C 扩展, 显式收集其动态库
 binaries = collect_dynamic_libs("pymupdf")
@@ -130,8 +131,8 @@ if IS_MAC:
         info_plist={
             "CFBundleName": "pdfread",
             "CFBundleDisplayName": "PDF 对照阅读器",
-            "CFBundleShortVersionString": "1.5.2",
-            "CFBundleVersion": "1.5.2",
+            "CFBundleShortVersionString": "1.6.0",
+            "CFBundleVersion": "1.6.0",
             "NSHighResolutionCapable": True,
             # 后台服务型应用, 不在 Dock 常驻图标可改为 True
             "LSBackgroundOnly": False,

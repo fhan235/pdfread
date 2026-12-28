@@ -17,7 +17,4 @@ segInit("segLayout", "layout");
 segInit("segExpFmt", "expFmt");
 segInit("segExpSrc", "expSrc");
 
-/* 静默检查新版本(失败不打扰, 见 update.js) */
-setTimeout(() => checkUpdate(false), 2000);
-
-init().catch((e) => setBusy(String(e), true));
+init().then(startUpdates).catch((e) => setBusy(String(e), true));
