@@ -144,6 +144,7 @@ function pagePoint(wrap, page, e, sizes) {
 let pendingMark = null;   // {doc, page, rects, layer, text, x, y}
 
 function discardPending() {
+  hideTrPop();
   if (pendingMark) {
     pendingMark.layer.querySelectorAll(".hl.preview").forEach((el) => el.remove());
     pendingMark = null;
@@ -287,15 +288,20 @@ left.addEventListener("dblclick", (e) => {
   }).catch(() => {});
 });
 
-$("#hlOk").onclick = async () => {
+$("#hlOk").onclick = () => saveSelection();
+
+async function saveSelection(excerpt) {
   const p = pendingMark;
   pendingMark = null;
   $("#hlConfirm").style.display = "none";
+  hideTrPop();
   if (!p) return;
   try {
     // 保存到发起手势时的文档快照, 即使期间切换了标签也不串档
     const r = await libPost("/api/highlights", {
-      doc: p.doc, page: p.page, rects: p.rects, color: hlColor, original:p.text, translation:p.translation||"" });
+      doc: p.doc, page: p.page, rects: p.rects, color: hlColor,
+      original: excerpt?.original ?? p.text, translation: excerpt?.translation ?? "",
+    });
     if (!r.ok) throw new Error(await errText(r));
     const m = await r.json();
     const bag = (marksByDoc[p.doc] = marksByDoc[p.doc] || {});
@@ -305,7 +311,7 @@ $("#hlOk").onclick = async () => {
     p.layer.querySelectorAll(".hl.preview").forEach((el) => el.remove());
     $("#runStatus").textContent = "划线保存失败：" + err;
   }
-};
+}
 
 /* 点击已有划线 -> 删除浮层。只认 .hlayer 内的高亮: EPUB/TXT 章节内容
    与应用同 DOM, 书里的 class="hl" 元素不得触发应用操作 */
@@ -370,40 +376,93 @@ document.addEventListener("click", async (e) => {
   });
 }, true);
 
-/* 划词翻译气泡 */
-function showTrPop(text, x, y) {
+/* 原始选区一直保留。每次改动都作废旧译文，包括仍在路上的请求。 */
+function positionTrPop() {
   const pop = $("#trPop");
-  pop.textContent = text;
-  pop.style.display = "block";
-  pop.style.left = Math.max(8, Math.min(x, window.innerWidth - 380)) + "px";
-  pop.style.top = Math.min(y+8, window.innerHeight-pop.offsetHeight-6) + "px";
+  if (!pendingMark || pop.style.display !== "flex") return;
+  const { x, y } = pendingMark;
+  pop.style.left = Math.max(8, Math.min(x, window.innerWidth - pop.offsetWidth - 8)) + "px";
+  pop.style.top = Math.max(8, Math.min(y + 8, window.innerHeight - pop.offsetHeight - 8)) + "px";
 }
-function hideTrPop() { $("#trPop").style.display = "none"; }
+window.addEventListener("resize", positionTrPop);
 
-$("#hlTr").onclick = async () => {
+function hideTrPop() {
+  if ($("#trPop").style.display !== "flex") return;
+  $("#trPop").style.display = "none";
+  $("#trSource").value = "";
+  $("#trResult").textContent = "";
+}
+
+function editSource() {
+  const p = pendingMark;
+  if (!p) return;
+  p.request = null;
+  p.excerpt = null;
+  $("#trResult").textContent = "";
+  $("#trSave").hidden = true;
+  $("#trReset").hidden = $("#trSource").value === p.text;
+  $("#trSubmit").disabled = !$("#trSource").value.trim();
+  $("#trSubmit").textContent = "翻译";
+  positionTrPop();
+}
+
+function openTranslation(auto) {
   const p = pendingMark;
   if (!p || !p.text) return;
   $("#hlConfirm").style.display = "none";
-  showTrPop("翻译中…", p.x, p.y);
+  $("#trPop").style.display = "flex";
+  $("#trSource").value = p.text;
+  $("#trSource").setSelectionRange(0, 0);
+  editSource();
+  if (auto) return translateSelection();
+  $("#trSource").focus();
+}
+
+async function translateSelection() {
+  const p = pendingMark;
+  const text = $("#trSource").value.trim();
+  if (!p || !text || p.request || INFO?.doc !== p.doc) return;
+  const request = {};
+  p.request = request;
+  const current = () => pendingMark === p && p.request === request && INFO?.doc === p.doc;
+  $("#trSubmit").disabled = true;
+  $("#trResult").textContent = "翻译中…";
+  positionTrPop();
   try {
-    const r = await libPost("/api/translate-text", { doc: p.doc, text: p.text });
+    const r = await libPost("/api/translate-text", { doc: p.doc, text });
     if (!r.ok) throw new Error(await errText(r));
-    const d = await r.json();
-    p.translation=d.dst;
-    if(INFO?.doc!==p.doc || pendingMark!==p) return;
-    showTrPop(d.dst, p.x, p.y);
-    const save=document.createElement("button");
-    save.textContent="保存双语摘录";
-    save.className="ghost";
-    save.onclick=()=>{
-      if (pendingMark===p) $("#hlOk").click();
-      hideTrPop();
-    };
-    $("#trPop").appendChild(document.createElement("br"));
-    $("#trPop").appendChild(save);
-    $("#trPop").style.top=Math.max(4,Math.min(p.y+8,window.innerHeight-$("#trPop").offsetHeight-6))+"px";
+    const { dst } = await r.json();
+    if (!current()) return;
+    if (!dst?.trim()) throw new Error("没有收到译文");
+    p.excerpt = { original: text, translation: dst };
+    $("#trResult").textContent = dst;
+    $("#trSave").hidden = false;
+    $("#trSubmit").textContent = "已翻译";
   } catch (err) {
-    if(INFO?.doc===p.doc && pendingMark===p) showTrPop("翻译失败：" + err, p.x, p.y);
+    if (!current()) return;
+    $("#trResult").textContent = "翻译失败：" + err.message;
+    $("#trSubmit").textContent = "重试";
+    $("#trSubmit").disabled = false;
+  }
+  if (current()) {
+    p.request = null;
+    positionTrPop();
+  }
+}
+
+$("#hlTr").onclick = () => openTranslation(true);
+$("#hlEditTr").onclick = () => openTranslation(false);
+$("#trSource").oninput = editSource;
+$("#trReset").onclick = () => openTranslation(false);
+$("#trClose").onclick = discardPending;
+$("#trSubmit").onclick = translateSelection;
+$("#trSave").onclick = () => {
+  if (pendingMark?.excerpt) return saveSelection(pendingMark.excerpt);
+};
+$("#trSource").onkeydown = (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.isComposing) {
+    e.preventDefault();
+    $("#trSubmit").click();
   }
 };
 
@@ -432,6 +491,8 @@ $("#hlCopy").onclick = async () => {
 };
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !e.isComposing && pendingMark) discardPending();
+  if (e.target.closest?.("textarea, input, [contenteditable]")) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c"
       && pendingMark && window.getSelection().isCollapsed !== false) {
     copyText(pendingMark.text);
@@ -455,8 +516,7 @@ $("#hlDel").onclick = async () => {
 document.addEventListener("mousedown", (e) => {
   if (!e.target.closest("#hlPop")) hideHlPop();
   if (!e.target.closest("#hlConfirm,#trPop")) discardPending();
-  if (!e.target.closest("#trPop")) hideTrPop();
 }, true);
-left.addEventListener("scroll", () => { hideHlPop(); hideTrPop(); discardPending(); },
+left.addEventListener("scroll", () => { hideHlPop(); discardPending(); },
                       { passive: true });
 

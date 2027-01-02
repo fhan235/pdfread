@@ -85,7 +85,6 @@ $("#tabbar").addEventListener("dragend", () => {
 function snapshotTab() {
   discardPending();
   hideHlPop();
-  hideTrPop();
   const t=curTab();
   if (!t) return;
   flushProgress(t);

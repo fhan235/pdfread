@@ -221,7 +221,7 @@
 </div><!-- /#bodywrap -->
 
 <div id="hlPop"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlNote" class="ghost">笔记</button><button id="hlDel" class="ghost">删除划线</button></div>
-<div id="hlConfirm"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlOk">划线</button><button id="hlTr" class="ghost">翻译</button><button id="hlAsk" class="ghost">追问</button><button id="hlTerm" class="ghost">术语</button><button id="hlCopy" class="ghost">复制</button></div>
+<div id="hlConfirm"><span class="hlcolors" title="划线颜色"><i data-c="yellow" title="黄色"></i><i data-c="green" title="绿色"></i><i data-c="blue" title="蓝色"></i><i data-c="pink" title="粉色"></i></span><button id="hlOk">划线</button><button id="hlTr" class="ghost">翻译</button><button id="hlEditTr" class="ghost">编辑后翻译</button><button id="hlAsk" class="ghost">追问</button><button id="hlTerm" class="ghost">术语</button><button id="hlCopy" class="ghost">复制</button></div>
 
 <div id="agentAsk" hidden>
   <div class="box">
@@ -237,7 +237,19 @@
     </div>
   </div>
 </div>
-<div id="trPop"></div>
+<div id="trPop" role="dialog" aria-label="划词翻译">
+  <div class="trRow">
+    <label for="trSource">原文</label>
+    <button id="trReset" class="ghost">恢复选文</button>
+    <button id="trClose" class="ghost" aria-label="关闭划词翻译">×</button>
+  </div>
+  <textarea id="trSource" rows="3" maxlength="20000" spellcheck="false" placeholder="输入要翻译的原文"></textarea>
+  <div id="trResult" role="status"></div>
+  <div class="trRow">
+    <button id="trSave" class="ghost" hidden>保存双语摘录</button>
+    <button id="trSubmit" title="Ctrl / ⌘ + Enter">翻译</button>
+  </div>
+</div>
 <div id="anchorTools" hidden><button id="lockPara">锁定</button>
   <button id="retranslate">重译</button><button id="formal">学术翻译</button>
   <button id="explain">解释</button><button id="clipPara">摘录</button><button id="dismissPara" aria-label="取消选段">×</button>

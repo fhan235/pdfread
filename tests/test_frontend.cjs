@@ -699,3 +699,35 @@ test('updating waits for background work and the note editor', () => {
   element('#studyDialog').open=false;
   assert.equal(run('updateBlocker()'),'');
 });
+
+test('edits invalidate in-flight translations, including when restoring the same source', async () => {
+  const { context, element, run } = setup();
+  const requests = [];
+  context.fetch = (_, opts) => new Promise(resolve => {
+    requests.push({ text: JSON.parse(opts.body).text,
+      reply: dst => resolve({ ok: true, json: async () => ({ dst }) }) });
+  });
+  const source = element('#trSource');
+  source.focus = source.setSelectionRange = () => {};
+  run('INFO={doc:"A"}; pendingMark={doc:"A", text:"Trial", x:50, y:50, layer:$("#L1")}');
+  const first = element('#hlTr').onclick();
+  source.value = 'Trial 1';
+  source.oninput();
+  element('#trReset').onclick();
+  const second = element('#trSubmit').onclick();
+  assert.deepEqual(requests.map(r => r.text), ['Trial', 'Trial']);
+  requests[1].reply('新译文');
+  await second;
+  requests[0].reply('旧译文');
+  await first;
+  assert.equal(element('#trResult').textContent, '新译文');
+  assert.equal(run('pendingMark.excerpt.translation'), '新译文');
+  source.value = 'Trial 2';
+  source.oninput();
+  const third = element('#trSubmit').onclick();
+  run('discardPending()');
+  requests[2].reply('迟到的译文');
+  await third;
+  assert.equal(element('#trPop').style.display, 'none');
+  assert.equal(element('#trResult').textContent, '');
+});

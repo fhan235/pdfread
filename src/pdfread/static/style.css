@@ -756,7 +756,7 @@
            border-radius: 8px; padding: 6px;
            box-shadow: 0 8px 24px #00000080; }
   #hlPop button, #hlConfirm button { font-size: 12px; padding: 4px 12px; }
-  #hlConfirm { gap: 6px; align-items: center; }
+  #hlConfirm { gap: 6px; align-items: center; flex-wrap: wrap; max-width: calc(100vw - 12px); }
   /* 划线颜色选择: 色点; 当前选中的加描边环, 记住上次选择 */
   .hlcolors { display: inline-flex; gap: 5px; align-items: center; }
   .hlcolors i { width: 16px; height: 16px; border-radius: 50%; cursor: pointer;
@@ -784,11 +784,26 @@
               font-size: 12.5px; padding: 6px 14px; border-radius: 16px;
               box-shadow: 0 6px 18px #00000066; }
   /* 划词翻译气泡 */
-  #trPop { display: none; position: fixed; z-index: 70; max-width: 360px;
+  #trPop { display: none; position: fixed; z-index: 70; flex-direction: column; gap: 10px;
+           width: min(400px, 100vw - 16px); max-height: calc(100vh - 16px);
+           overflow: auto; overscroll-behavior: contain;
            background: var(--panel); border: 1px solid var(--line);
-           border-radius: 8px; padding: 10px 13px; font-size: 13px;
-           line-height: 1.7; white-space: pre-wrap; word-break: break-word;
-           box-shadow: 0 8px 24px #00000080; }
+           border-radius: 10px; padding: 12px; font-size: 13px;
+           box-shadow: 0 8px 24px #00000050; }
+  #trPop .trRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #trPop label { font-weight: 600; margin-right: auto; }
+  #trPop button { padding: 5px 10px; }
+  #trPop #trReset, #trPop #trClose { color: var(--dim); border: none; padding: 2px 5px; }
+  #trPop #trClose { font-size: 19px; line-height: 1; }
+  #trPop #trReset:hover, #trPop #trClose:hover { color: var(--accent); }
+  #trSource { width: 100%; min-height: 4em; max-height: 28vh; padding: 7px 9px;
+              background: var(--bg); color: var(--fg); font: inherit; line-height: 1.5;
+              border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+  #trSource:focus { outline: 1px solid var(--accent); }
+  #trResult { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+              max-height: 34vh; overflow: auto; user-select: text; }
+  #trResult:empty { display: none; }
+  #trSubmit { margin-left: auto; }
 
   /* ---------- 导入查重提示 ---------- */
   #dup { display: none; position: fixed; inset: 0; z-index: 66;

@@ -265,6 +265,36 @@ def test_words_follow_column_reading_order(client, tmp_path):
     assert all(t.startswith("R") for t in texts[first_r:])
 
 
+def test_selection_excludes_review_line_numbers_only(tmp_path):
+    import pymupdf
+    from pdfread.pdfworker import page_words
+
+    path = tmp_path / "review.pdf"
+    with pymupdf.open() as doc:
+        for angle in (0, 90):
+            page = doc.new_page(width=612, height=792)
+            for x, col, start in [(24, 60, 8), (571, 320, 14)]:
+                for i in range(6):
+                    y = 100 + i * 12
+                    page.insert_text((col, y), f"Trial {i} found 123 cases [42].", fontsize=10)
+                    page.insert_text((x, y), f"{i + start:03}", fontsize=8)
+            # A standalone margin label, a central table and axis ticks without adjacent text.
+            page.insert_text((24, 200), "777", fontsize=8)
+            for i in range(5):
+                page.insert_text((200, 250 + i * 12), str(100 + i), fontsize=9)
+                page.insert_text((24, 400 + i * 12), str(500 + i), fontsize=8)
+            page.set_rotation(angle)
+        doc.save(path)
+    stamp = path.stat().st_mtime_ns, path.stat().st_size
+    for n in (1, 2):
+        words = [w[4] for w in page_words(str(path), n, stamp)]
+        assert not set(words).intersection(f"{i:03}" for i in range(8, 20))
+        assert words.count("123") == words.count("[42].") == 12
+        assert all(words.count(str(i)) == 2 for i in range(6))
+        assert "777" in words
+        assert all(str(i + start) in words for i in range(5) for start in (100, 500))
+
+
 def test_toc_and_progress_roundtrip(client, tmp_path):
     import pymupdf
     path = tmp_path / "toc.pdf"

@@ -76,6 +76,37 @@ def check(tab, root):
 
     tab.wait_for_function("!!curTab()?.index")
     shot("start")
+    # Double-click selects a word. The edit-first path must not call the model until submitted.
+    calls = []
+    tab.on("request", lambda r: calls.append(r.post_data_json) if r.url.endswith("/api/translate-text") else None)
+    x, y = tab.evaluate("""async () => {
+      const word = (await ensureWords(1, INFO.doc)).find(w => w[4] === 'Trial');
+      const r = document.querySelector('#L1 .imgwrap').getBoundingClientRect();
+      const [w,h] = INFO.sizes[0];
+      return [r.left + (word[0]+word[2])*r.width/(2*w), r.top + (word[1]+word[3])*r.height/(2*h)];
+    }""")
+    tab.mouse.dblclick(x, y)
+    click("#hlEditTr")
+    source_field = tab.locator("#trSource")
+    expect(source_field).to_have_value("Trial")
+    source_field.fill("  ")
+    expect(tab.locator("#trSubmit")).to_be_disabled()
+    click("#trReset")
+    expect(source_field).to_have_value("Trial")
+    assert not calls
+    source_field.fill("Trial 1")
+    source_field.press("Control+Enter")
+    expect(tab.locator("#trSave")).to_be_visible()
+    assert [r["text"] for r in calls] == ["Trial 1"]
+    source_field.fill("Trial 2")
+    expect(tab.locator("#trSave")).to_be_hidden()
+    click("#trSubmit")
+    expect(tab.locator("#trSave")).to_be_visible()
+    with tab.expect_response("**/api/highlights") as saved:
+        click("#trSave")
+    excerpt = saved.value.json()
+    assert excerpt["original"] == "Trial 2" and excerpt["translation"]
+    expect(tab.locator("#trPop")).to_be_hidden()
     click("#L1 .plink")
     click("#linkBack")
     active(1)

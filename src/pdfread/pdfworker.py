@@ -1,5 +1,6 @@
 """PDF 操作在专用进程执行，不在线程间共享 PyMuPDF 对象。"""
 import re
+from bisect import bisect_left
 from pathlib import Path
 import pymupdf
 from .extract import extract_pages
@@ -289,6 +290,45 @@ def page_links(path: str, num: int, stamp: tuple) -> list[list]:
     return out
 
 
+def _margin_numbers(lines: dict[tuple, list], width: float) -> set[tuple]:
+    """识别审稿 PDF 两侧独立成行的连续行号，保留正文数字和零散图表标注。"""
+    left_edge, right_edge = [], []
+    body = []
+    for key, row in lines.items():
+        x0, _, x1, y1, text = row[0][:5]
+        if len(row) == 1 and re.fullmatch(r"[0-9]{1,5}", text):
+            item = (y1, x0, x1, int(text), key)
+            if x1 <= width * 0.08:
+                left_edge.append(item)
+            elif x0 >= width * 0.92:
+                right_edge.append(item)
+        elif any(c.isalpha() for word in row for c in word[4]):
+            body.append(y1)
+
+    body.sort()
+    ignored = set()
+    for edge in (left_edge, right_edge):
+        edge.sort()
+        start = 0
+        for i in range(1, len(edge) + 1):
+            if i < len(edge):
+                y, left, right, value, _ = edge[i]
+                prev = edge[i - 1]
+                # 允许左对齐或右对齐的编号跨越 9 → 10 等位数变化。
+                aligned = min(abs(left - prev[1]), abs(right - prev[2])) <= 2
+                if aligned and value == prev[3] + 1 and 0 < y - prev[0] < 48:
+                    continue
+            if i - start >= 4:
+                run = edge[start:i]
+                # 至少三分之二和正文行底部相差不超过约 3 pt，避免误删图表刻度。
+                matches = sum(bisect_left(body, y - 3) < bisect_left(body, y + 3)
+                              for y, *_ in run)
+                if matches * 3 >= len(run) * 2:
+                    ignored.update(r[4] for r in run)
+            start = i
+    return ignored
+
+
 def page_words(path: str, num: int, stamp: tuple) -> list[list]:
     """一页的全部词坐标(PDF 点), 供前端划线吸附。
 
@@ -302,12 +342,15 @@ def page_words(path: str, num: int, stamp: tuple) -> list[list]:
         raise ValueError("PDF 已被修改，请重新打开")
     with pymupdf.open(path) as doc:
         page = doc[num - 1]
-        words = page.get_text("words")
+        lines: dict[tuple, list] = {}
+        for w in page.get_text("words"):
+            lines.setdefault((w[5], w[6]), []).append(w)
+        for key in _margin_numbers(lines, page.cropbox.width):
+            del lines[key]
         if page.rotation:
-            words = [(*tuple(pymupdf.Rect(w[:4]) * page.rotation_matrix), *w[4:]) for w in words]
-    lines: dict[tuple, list] = {}
-    for w in words:
-        lines.setdefault((w[5], w[6]), []).append(w)
+            matrix = page.rotation_matrix
+            for key, row in lines.items():
+                lines[key] = [(*tuple(pymupdf.Rect(w[:4]) * matrix), *w[4:]) for w in row]
     ordered = []
     for key in sorted(lines, key=lambda k: (k[0], min(w[1] for w in lines[k]))):
         ordered.extend(sorted(lines[key], key=lambda w: w[0]))
